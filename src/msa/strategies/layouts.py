@@ -14,6 +14,7 @@ from msa.places import ROOT
 from msa.strategies.base import Numbers
 
 _TABLE = ROOT / "src/msa/strategies/tables/layouts.json"
+_FIXED = _TABLE.with_name("fixed.json")
 _RULE = {"B649": "B649-2", "T539": "T539-1"}
 
 
@@ -22,6 +23,13 @@ def best_layouts(category: str) -> dict[int, tuple[Numbers, ...]]:
     """每種組數已知最好的排法。P638 每組最後一個號碼是第二區。"""
     layouts = json.loads(_TABLE.read_text(encoding="utf-8"))[category]
     return {int(count): tuple(map(tuple, groups)) for count, groups in layouts.items()}
+
+
+@cache
+def fixed_layout(category: str, key: str) -> tuple[Numbers, ...]:
+    """固定不變的排法。不受已知最好的排法更新影響，存好的結果才不會對不上。"""
+    groups = json.loads(_FIXED.read_text(encoding="utf-8"))[category][key]
+    return tuple(map(tuple, groups))
 
 
 def _remapped(groups: Sequence[Numbers], layout: Sequence[Numbers], pool: int) -> list[Numbers]:

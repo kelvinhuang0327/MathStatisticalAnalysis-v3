@@ -26,10 +26,11 @@ from msa.scoring import KnownShapes, score_periods
 from msa.store import Result, Score, State, Store, StoreError, decode
 from msa.strategies import LAYOUT, SOURCE_ORDER, Strategy, find, pick_all
 from msa.strategies.base import Draw, InsufficientHistory, NoGroups, Target
+from msa.strategies.catalog import ADDED
 
 WORKERS = 4
-PERIODS_PER_PIECE = 50
-PIECES_PER_WORKER = 40  # 策略會記住算過的東西，換新的程序才會釋放記憶體
+PERIODS_PER_PIECE = 250  # 有些策略要先暖機半分鐘，一份工作太小會一直重新暖機
+PIECES_PER_WORKER = 8  # 策略會記住算過的東西，換新的程序才會釋放記憶體
 NEEDED_BYTES = 1_000_000_000
 
 _SEALED = ",".join(f"'{phase}'" for phase in sorted(SEALED))
@@ -67,13 +68,36 @@ class Progress(NamedTuple):
     problems: tuple[str, ...]
 
 
+def unregistered(store: Store, category: str) -> list[str]:
+    """登記表新增、資料庫還沒有的策略。母策略一定排在結構版前面。"""
+    known = {
+        name
+        for (name,) in store.db.execute("SELECT name FROM strategy WHERE category=?", (category,))
+    }
+    return sorted(name for name in ADDED[category] if name not in known)
+
+
+def register(store: Store, category: str) -> None:
+    for name in unregistered(store, category):
+        mother = store.db.execute(
+            "SELECT v.id FROM version v JOIN strategy s ON s.id=v.strategy "
+            "WHERE v.active=1 AND s.category=? AND s.name=?",
+            (category, name.removesuffix(LAYOUT)),
+        ).fetchone()
+        with store.writing():
+            strategy = store.add_strategy(category, name, find(category, name).groups)
+            store.activate(
+                store.add_version(strategy, "v1", "msa", {}, parent=mother[0] if mother else None)
+            )
+
+
 def missing(store: Store, category: str) -> int:
-    """啟用中的策略還缺幾筆。"""
+    """啟用中的策略還缺幾筆，包括還沒登記的策略。"""
     (expected,) = store.db.execute(
-        "SELECT (SELECT count(*) FROM strategy s JOIN version v ON v.strategy=s.id"
-        " WHERE v.active=1 AND s.category=?1)*(SELECT count(*) FROM period"
+        "SELECT ((SELECT count(*) FROM strategy s JOIN version v ON v.strategy=s.id"
+        " WHERE v.active=1 AND s.category=?1)+?2)*(SELECT count(*) FROM period"
         f" WHERE category=?1 AND phase NOT IN ({_SEALED}))",
-        (category,),
+        (category, len(unregistered(store, category))),
     ).fetchone()
     (stored,) = store.db.execute(
         "SELECT count(r.period) FROM strategy s JOIN version v ON v.strategy=s.id"
@@ -270,6 +294,7 @@ def _run(
     pieces: list[Piece] = []
     problems: list[str] = []
     for category in categories:
+        register(store, category)
         found, unknown = plan(store, category)
         pieces += found
         problems += unknown

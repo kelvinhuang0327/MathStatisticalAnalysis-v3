@@ -25,7 +25,7 @@ from msa.strategies.base import (
     checked,
     source_order,
 )
-from msa.strategies.layouts import best_layouts, improved, on_best_layout
+from msa.strategies.layouts import best_layouts, fixed_layout, improved, on_best_layout
 
 type History = tuple[Draw, ...]
 
@@ -169,12 +169,15 @@ class Source:
 
 @dataclass(frozen=True)
 class Fixed:
-    """對照用：每一期都是同一份已知最好的排法，不看期次。"""
+    """對照用：每一期都是同一份排法，不看期次。"""
 
     groups: int
+    own: str | None = None  # 自己的排法，在 tables/fixed.json；沒寫就是已知最好的排法
     min_history: int = 0
 
     def pick(self, category: str, history: History, target: Target) -> tuple[Numbers, ...]:
+        if self.own:
+            return fixed_layout(category, self.own)
         return best_layouts(category)[self.groups]
 
 

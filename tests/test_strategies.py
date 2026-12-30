@@ -4,7 +4,7 @@
 """
 
 import random
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable
 from datetime import date, timedelta
 from hashlib import sha256
@@ -13,17 +13,20 @@ import pytest
 
 from msa.chance import exact_ways
 from msa.groups import SHAPES, is_valid, pack, unpack
-from msa.strategies import Strategy, find
+from msa.strategies import LAYOUT, Strategy, find
+from msa.strategies.b649 import switch_r9
 from msa.strategies.base import (
     Draw,
     InsufficientHistory,
+    LotteryType,
     NoGroups,
     Numbers,
     RejectPrediction,
     Target,
 )
-from msa.strategies.catalog import ENTRIES
-from msa.strategies.layouts import best_layouts, improved, on_best_layout
+from msa.strategies.catalog import ADDED, ENTRIES
+from msa.strategies.layouts import best_layouts, fixed_layout, improved, on_best_layout
+from msa.strategies.methods import Fixed
 
 
 def draws(category: str, count: int) -> tuple[Draw, ...]:
@@ -62,15 +65,17 @@ EXPECTED = {
         "b649.anti_consensus": "44644e2f1e62",
         "b649.apriori": "c2dfa7b43403",
         "b649.batch15": "f83bb8b7002e",
-        "b649.batch16": "27d3e1c4f060",
+        "b649.batch16": "f7a2ff7d1566",
         "b649.batch17": "5cabee096b19",
         "b649.batch18": "413c5789836f",
         "b649.bocpd_conditional_portfolio": "38d00c86650c",
+        "b649.borda_interleaved_k5": "0e7964b5d81a",
         "b649.causal_hypergeometric_transition": "9afd767517a9",
         "b649.causal_renewal_hazard": "fa060c438301",
         "b649.composite_quick_predict_5bet": "0e7964b5d81a",
         "b649.concentrated_pool": "003d8faf56dc",
         "b649.conditional_te": "fa060c438301",
+        "b649.consensus_k5": "38d00c86650c",
         "b649.constraint_filter": "47c3da8d8a73",
         "b649.cooccurrence_graph": "e26dda0b53c8",
         "b649.cross_k5": "0e7964b5d81a",
@@ -120,8 +125,12 @@ EXPECTED = {
         "b649.source_wave40": "7fb58425314a",
         "b649.source_wave41": "dfbf7fd2f691",
         "b649.source_wave9": "329f77dae723",
+        "b649.spr3_source_parity": "e94ce49e7156",
         "b649.swap_k5": "5df816bf2bd5",
+        "b649.switch_r9": "0e7964b5d81a",
+        "b649.tail_blocks_k5": "0e7964b5d81a",
         "b649.unified_portfolio_successors": "2b57e145149e",
+        "b649.v6_source_parity": "117539b58c83",
         "b649.warmup_successors": "3d95d6870e03",
         "b649.wave1": "f6ce07e0502e",
         "b649.wave10": "c4e25eba958c",
@@ -139,18 +148,21 @@ EXPECTED = {
         "b649.wave8": "f9562404f6ec",
         "b649.wave9": "77f076453c71",
         "b649.wide_marginal_coverage": "84e61ef7eeca",
+        "fixed": "e444c515ba0c",
     },
     "P638": {
-        "fixed": "a2fcab7a3266",
+        "fixed": "5797c9259b94",
         "p638.source_fft": "79ddec0bcf39",
+        "p638.source_v1": "3762f9df138f",
         "p638.wave2": "51d9237a4a05",
+        "p638.wave6": "6bc0e0230b92",
         "shared.p638_wave1": "aab9613d7d7c",
-        "shared.portable_wave3": "38f62d88e00f",
-        "shared.portable_wave4": "c68a606676df",
+        "shared.portable_wave3": "46d06fa8e683",
+        "shared.portable_wave4": "ccbab90c1f1b",
         "shared.portable_wave5": "895d4658375b",
     },
     "T539": {
-        "fixed": "814e8a5c1bcb",
+        "fixed": "4a1b35368ca7",
         "shared.portable_wave3": "44b5ea0f00bd",
         "shared.portable_wave4": "4490ffa024c9",
         "shared.portable_wave5": "20429d9cf6f7",
@@ -161,6 +173,9 @@ EXPECTED = {
         "t539.portfolio_frequency": "3595c66a1c05",
         "t539.portfolio_phase2": "bf74d8c52bba",
         "t539.single_legacy": "c62237f1d5a0",
+        "t539.source_parity_extra": "d0eecda3f81c",
+        "t539.source_parity_last": "4dc5020ff9e3",
+        "t539.source_parity_zone": "b3b5a6cca15e",
         "t539.wave1": "00b558d14710",
         "t539.zone_gap": "882d4e317d60",
     },
@@ -177,12 +192,12 @@ VARIANTS = {
         "biglotto__test_cluster_cover__5b43959e7c55__rank_successor__source_order_v1": "315c1cc1916d",
         "biglotto__test_ecp__c9d5ac6decdd__rank_successor__source_order_v1": "dae0aa342b6c",
         "biglotto_deviation_2bet_bet2_layout": "9dc4a44f2132",
-        "legacy_biglotto__anti_consensus_strategy__a454ddd26cef_layout": "4392ca622800",
+        "legacy_biglotto__anti_consensus_strategy__a454ddd26cef__source_parity_v1_layout": "2954ff729991",
         "legacy_biglotto__auto_discovery_biglotto__06bcb164db84_layout": "a266a7f34ee7",
         "legacy_biglotto__auto_optimizer_alpha__7eaa9572e384__source_order_v1": "dab4122f8f0d",
         "legacy_biglotto__auto_optimizer_alpha__7eaa9572e384__source_order_v1_layout": "53ea721034e2",
         "legacy_biglotto__backtest_10bet_biglotto__054e85b088be_layout": "a77b7a86556d",
-        "legacy_biglotto__backtest_apriori__2abb53765703_layout": "4ee087b3d64e",
+        "legacy_biglotto__backtest_apriori__2abb53765703__source_parity_v1_layout": "4ee087b3d64e",
         "legacy_biglotto__backtest_radical_strategy__e54cc0812bc6__source_order_v1": "bdf583fca8f7",
         "legacy_biglotto__biglotto_2bet_final__7eaedb330a07__source_order_v1": "0999f9b5237f",
         "legacy_biglotto__biglotto_2bet_optimizer__898ac9e38876__source_order_v1": "0999f9b5237f",
@@ -219,10 +234,12 @@ VARIANTS = {
         "cold_complement_2bet_layout": "6cdc536788fe",
         "fourier_rhythm_3bet__source_fft_v1_layout": "fbc21fa254ad",
         "power_apriori_ext_4bet__warmup_successor_v1_layout": "f7b3e96ae112",
+        "power_biglotto_auto_optimizer_alpha_25bet__source_v1_layout": "056321b9ed62",
         "power_biglotto_backtest_10bet_layout": "a0402cddf6eb",
         "power_biglotto_core_satellite_12bet_layout": "c3be1805328e",
         "power_biglotto_elite_7bet_layout": "7172cf058932",
         "power_biglotto_five_me_5bet_layout": "7e37e9b626d3",
+        "power_biglotto_variant_history_11bet__source_v1_layout": "72598ceefdfa",
     },
     "T539": {
         "acb_markov_midfreq_3bet_layout": "bf74d8c52bba",
@@ -231,6 +248,7 @@ VARIANTS = {
         "t539_biglotto_auto_optimizer_alpha_25bet_layout": "41adda0745d2",
         "t539_biglotto_backtest_10bet_layout": "8a38e62c6889",
         "t539_biglotto_core_satellite_12bet_layout": "0c62d5cf70af",
+        "t539_biglotto_dms_1bet_sourcefix_layout": "420ce6cb77fd",
         "t539_biglotto_elite_7bet_layout": "9be80f409fd4",
         "t539_biglotto_tme_optimizer_4bet_layout": "e07e7059fcb9",
         "t539_biglotto_variant_history_11bet_layout": "3ca4879a5b36",
@@ -286,6 +304,58 @@ def test_variants_equal_the_old_system(
     rows = history[category]
     results = [outcome(find(category, name), rows, at) for at in points(name)]
     assert digest(results) == VARIANTS[category][name]
+
+
+LATE = {
+    "research_cwmc_borda10_interleaved_tail_k5_r8": "54f03cfb1195",
+    "research_cwmc_consensus_borda10_ascending_k5_r6": "146ef2023870",
+    "research_cwmc_consensus_borda10_ranked_k5_r6": "386069f5fd3e",
+    "research_cwmc_rank30_interleaved_tail_k5_r6": "54f03cfb1195",
+}
+
+
+@pytest.mark.parametrize("name", LATE)
+def test_strategies_with_a_long_warm_up_equal_the_old_system(name: str) -> None:
+    rows = draws("B649", 801)
+    assert outcome(find("B649", name), rows, 750 if "borda10_int" in name else 330) == "暖機"
+    assert digest([outcome(find("B649", name), rows, 800)]) == LATE[name]
+
+
+def test_switch_plays_the_donor_that_did_better(monkeypatch: pytest.MonkeyPatch) -> None:
+    """只回看 6 期，讓測試跑得快；預期結果由舊系統的程式用同樣的 6 期算出。"""
+    monkeypatch.setattr(switch_r9, "_LOOKBACK_OUTCOMES", 6)
+    monkeypatch.setattr(switch_r9.BigLottoSwitchR9Adapter, "min_history", 506)
+    monkeypatch.setattr(switch_r9, "_reached", OrderedDict())
+    switch = switch_r9.BigLottoSwitchR9Adapter()
+    rows = draws("B649", 522)
+    results = []
+    for at, donor in ((521, switch_r9._ORTHOGONAL), (522, switch_r9._QUICK)):
+        picked = switch.get_bets(rows[:at], LotteryType.BIG_LOTTO)
+        assert picked == donor.get_bets(rows[:at], LotteryType.BIG_LOTTO)
+        results.append(digest([tuple(pack("B649", group) for group in picked)]))
+    assert results == ["e4c9cd0cf934", "6ab1b3b9b4d3"]
+
+
+@pytest.mark.parametrize(
+    ("category", "method"),
+    [(c, m) for c, e in ENTRIES.items() for m in e.values() if isinstance(m, Fixed) and m.own],
+)
+def test_own_layouts_are_legal(category: str, method: Fixed) -> None:
+    shape = SHAPES[category]
+    assert method.own
+    groups = fixed_layout(category, method.own)
+    packed = {pack(category, group[: shape.size], *group[shape.size :]) for group in groups}
+    assert len(packed) == len(groups) == method.groups
+    assert all(is_valid(category, group) for group in packed)
+
+
+def test_added_strategies_can_be_computed() -> None:
+    """名單沒有重複，每個都有程式；結構版的母策略也找得到。"""
+    for category, names in ADDED.items():
+        assert list(names) == sorted(set(names))
+        for name in names:
+            assert find(category, name).groups > 0
+            assert find(category, name.removesuffix(LAYOUT)).groups > 0
 
 
 @pytest.mark.parametrize("category", SHAPES)

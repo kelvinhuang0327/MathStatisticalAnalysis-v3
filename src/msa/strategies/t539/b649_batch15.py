@@ -25,7 +25,7 @@ from msa.strategies.base import (
     PortfolioBetAdapter,
     SourceNativePortfolioClosure,
 )
-from msa.strategies.t539.batch15_cross_lottery_core import (
+from msa.strategies.shared.b649_batch15_cross_lottery_core import (
     DAILY539_GAME,
     NumberHistory,
     TargetGameSpec,

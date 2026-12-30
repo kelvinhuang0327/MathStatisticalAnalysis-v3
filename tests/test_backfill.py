@@ -48,6 +48,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setattr(places, "MAIN", tmp_path)
     monkeypatch.setattr(places, "DATABASE", tmp_path / "data" / "msa.db")
     monkeypatch.setattr(core, "NEEDED_BYTES", 0)
+    monkeypatch.setattr(core, "ADDED", dict.fromkeys(BOUNDARIES, ()))
     monkeypatch.setattr(core, "WORKERS", 2)
     monkeypatch.setattr(core, "PIECES_PER_WORKER", 2)  # 分成好幾批
     monkeypatch.setattr(core, "PERIODS_PER_PIECE", 10)
@@ -113,6 +114,34 @@ def test_a_new_period_only_adds_its_own_results(home: Path) -> None:
     assert len(after["result"]) == len(before["result"]) + 3
 
 
+def test_added_strategies_are_registered_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """名單上、資料庫裡還沒有的策略：先登記並啟用，結構版接在母策略後面，再補算。"""
+    run()
+    before = contents()
+    mother, layout = "t539_biglotto_cold_hunter_1bet", "t539_biglotto_dms_1bet_layout"
+    monkeypatch.setattr(core, "ADDED", {"T539": (mother, layout, NAMES[0])})
+    store = Store(places.DATABASE, read_only=True)
+    assert missing(store, "T539") == len(ALLOWED) * 2
+    store.close()
+    assert run()[-1] == Progress(len(ALLOWED) * 2, len(ALLOWED) * 2, ())
+    after = contents()
+    assert run() == [Progress(0, 0, ())]
+    store = Store(places.DATABASE, read_only=True)
+    known = {
+        name: (version, active, parent, groups)
+        for name, groups, version, active, parent in store.db.execute(
+            "SELECT s.name,s.groups,v.id,v.active,v.parent "
+            "FROM strategy s JOIN version v ON v.strategy=s.id"
+        )
+    }
+    store.close()
+    assert known.keys() == {*NAMES, mother, layout}
+    assert known[mother][1:] == (1, None, find("T539", mother).groups)
+    assert known[layout][1:] == (1, known["t539_biglotto_dms_1bet"][0], 1)
+    for table, rows in before.items():  # 原本的結果沒有變
+        assert rows == [row for row in after[table] if row[0] <= len(NAMES)]
+
+
 def test_stopping_and_continuing_gives_the_same_results(home: Path, tmp_path: Path) -> None:
     whole = tmp_path / "whole"
     whole.write_bytes(places.DATABASE.read_bytes())
@@ -143,6 +172,7 @@ def test_a_killed_run_leaves_only_complete_batches(home: Path) -> None:
         "    places.ROOT = places.MAIN = Path(sys.argv[1])\n"
         "    places.DATABASE = places.MAIN / 'data' / 'msa.db'\n"
         "    backfill.NEEDED_BYTES, backfill.WORKERS, backfill.PERIODS_PER_PIECE = 0, 1, 5\n"
+        "    backfill.ADDED = {'T539': ()}\n"
         "    backfill.backfill(['T539'], lambda p: print(p.done, flush=True))\n",
         encoding="utf-8",
     )
