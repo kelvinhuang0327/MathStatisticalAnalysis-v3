@@ -91,6 +91,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     }.items():  # fmt: skip
         monkeypatch.setattr(places, name, value)
     monkeypatch.setattr(core, "NEEDED_BYTES", 0)
+    monkeypatch.setattr(core, "ADDED", dict.fromkeys(BOUNDARIES, ()))
     monkeypatch.setattr(core, "WORKERS", 1)
     places.UPLOAD.mkdir(parents=True)
     store = Store(places.DATABASE, create=True)

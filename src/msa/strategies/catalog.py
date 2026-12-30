@@ -1,7 +1,7 @@
 """策略登記表：每個基本策略的名稱與執行方式。新增策略就在這裡加一行。
 
 - 名稱沿用舊系統。結構版（_layout）與期序修正版（__source_order_v1）不用另外登記，由名稱結尾決定。
-- 這裡只說明「怎麼算」。哪些策略啟用中，以資料庫為準。
+- 這裡只說明「怎麼算」。哪些策略啟用中，以資料庫為準；新增的策略另外列在 ADDED。
 """
 
 from msa.strategies.methods import Adapter, Fixed, Formula, Method, Seeded, Source
@@ -66,6 +66,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "legacy_biglotto__anti_consensus_strategy__a454ddd26cef": Adapter(
             "b649.anti_consensus:BigLottoAntiConsensusStrategyAdapter"
         ),
+        "legacy_biglotto__anti_consensus_strategy__a454ddd26cef__source_parity_v1": Adapter(
+            "b649.spr3_source_parity:BigLottoAntiConsensusSourceParityAdapter"
+        ),
         "legacy_biglotto__attention_replay_predictor__a811e2eb8215": Adapter(
             "b649.wave7:BigLottoAttentionReplayAdapter"
         ),
@@ -80,6 +83,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
         ),
         "legacy_biglotto__backtest_apriori__2abb53765703": Adapter(
             "b649.batch16:BigLottoBacktestAprioriAdapter"
+        ),
+        "legacy_biglotto__backtest_apriori__2abb53765703__source_parity_v1": Adapter(
+            "b649.spr3_source_parity:BigLottoBacktestAprioriSourceParityAdapter"
         ),
         "legacy_biglotto__backtest_big_lotto_orthogonal_5bet__c4dff46c5a5e": Adapter(
             "b649.orthogonal_5bet:BigLottoOrthogonal5BetAdapter"
@@ -162,6 +168,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "legacy_biglotto__biglotto_diversified_ensemble_v6__8caaac8fcb5d": Adapter(
             "b649.wave10:BigLottoDiversifiedEnsembleV6Adapter"
         ),
+        "legacy_biglotto__biglotto_diversified_ensemble_v6__8caaac8fcb5d__source_parity_v1": Adapter(
+            "b649.v6_source_parity:BigLottoDiversifiedEnsembleV6SourceParityAdapter"
+        ),
         "legacy_biglotto__biglotto_tme_optimizer__62c6cb676bad": Adapter(
             "b649.wave4:BigLottoTMEOptimizerAdapter"
         ),
@@ -186,6 +195,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "legacy_biglotto__covering_strategy_research__214ecc206fc9": Adapter(
             "b649.batch16:BigLottoCoveringStrategyResearchAdapter"
         ),
+        "legacy_biglotto__covering_strategy_research__214ecc206fc9__source_order_v1": Adapter(
+            "b649.batch16:BigLottoCoveringStrategyResearchSourceOrderV1Adapter"
+        ),
         "legacy_biglotto__dynamic_frequency_predictor__36e5bf9998ac": Adapter(
             "b649.wave1:BigLottoDynamicFrequencyAdapter"
         ),
@@ -200,6 +212,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
         ),
         "legacy_biglotto__frontend_auto_optimize_strategy__a121d28125c6": Adapter(
             "b649.frontend_auto_optimize_causal:BigLottoFrontendAutoOptimizeCausalAdapter"
+        ),
+        "legacy_biglotto__frontend_auto_optimize_strategy__a121d28125c6__source_parity_v1": Adapter(
+            "b649.spr3_source_parity:BigLottoFrontendAutoOptimizeSourceParityAdapter"
         ),
         "legacy_biglotto__frontend_bayesian_strategy__baa3045817fb": Adapter(
             "b649.frontend_bayesian:BigLottoFrontendBayesianAdapter"
@@ -251,6 +266,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
         ),
         "legacy_biglotto__frontend_unified_ensemble_combined__8f1183a9d8a7": Adapter(
             "b649.frontend_unified_ensemble:BigLottoFrontendUnifiedEnsembleCombinedAdapter"
+        ),
+        "legacy_biglotto__frontend_unified_ensemble_combined__8f1183a9d8a7__source_parity_v1": Adapter(
+            "b649.spr3_source_parity:BigLottoFrontendUnifiedEnsembleCombinedSourceParityAdapter"
         ),
         "legacy_biglotto__frontend_unified_ensemble_weighted__8f1183a9d8a7": Seeded(
             "b649.frontend_unified_ensemble:BigLottoFrontendUnifiedEnsembleWeightedAdapter"
@@ -481,6 +499,35 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "research_biglotto_eh15_k5_changepoint_gate_v1": Adapter(
             "b649.eh_k5_gates:BigLottoEH15ChangePointGateAdapter"
         ),
+        "research_biglotto_fixed_best_known_layout_k11_r1": Fixed(11),
+        "research_biglotto_fixed_best_known_layout_k12_r1": Fixed(12),
+        "research_biglotto_fixed_best_known_layout_k13_r1": Fixed(13),
+        "research_biglotto_fixed_best_known_layout_k14_r1": Fixed(14),
+        "research_biglotto_fixed_best_known_layout_k15_r1": Fixed(15),
+        "research_biglotto_fixed_best_known_layout_k16_r1": Fixed(16),
+        "research_biglotto_fixed_best_known_layout_k17_r1": Fixed(17),
+        "research_biglotto_fixed_best_known_layout_k18_r1": Fixed(18),
+        "research_biglotto_fixed_best_known_layout_k19_r1": Fixed(19),
+        "research_biglotto_fixed_best_known_layout_k20_r1": Fixed(20),
+        "research_biglotto_fixed_best_known_layout_k21_flr5": Fixed(21),
+        "research_biglotto_fixed_best_known_layout_k22_flr5": Fixed(22, "22-flr5"),
+        "research_biglotto_fixed_best_known_layout_k23_flr5": Fixed(23),
+        "research_biglotto_fixed_best_known_layout_k25_flr6": Fixed(25, "25-flr6"),
+        "research_biglotto_fixed_best_known_layout_k26_flr5": Fixed(26),
+        "research_biglotto_fixed_best_known_layout_k27_flr5": Fixed(27, "27-flr5"),
+        "research_biglotto_fixed_best_known_layout_k28_flr5": Fixed(28),
+        "research_biglotto_fixed_best_known_layout_k29_flr5": Fixed(29),
+        "research_biglotto_fixed_best_known_layout_k30_flr5": Fixed(30),
+        "research_biglotto_fixed_best_known_layout_k35_flr6": Fixed(35, "35-flr6"),
+        "research_biglotto_fixed_best_known_layout_k40_flr6": Fixed(40, "40-flr6"),
+        "research_biglotto_fixed_best_known_layout_k45_flr5": Fixed(45, "45-flr5"),
+        "research_biglotto_fixed_best_known_layout_k50_flr5": Fixed(50, "50-flr5"),
+        "research_biglotto_fixed_best_known_layout_k54_flr6": Fixed(54, "54-flr6"),
+        "research_biglotto_fixed_best_known_layout_k9_r1": Fixed(9),
+        "research_biglotto_fixed_r3_control_k25_flr6": Fixed(25),
+        "research_biglotto_fixed_r3_control_k35_flr6": Fixed(35, "35-r3"),
+        "research_biglotto_fixed_r3_control_k40_flr6": Fixed(40, "40-r3"),
+        "research_biglotto_fixed_r3_control_k54_flr6": Fixed(54, "54-r3"),
         "research_bocpd_conditional_portfolio_k2": Adapter(
             "b649.bocpd_conditional_portfolio:BigLottoBocpdConditionalPortfolioK2Adapter"
         ),
@@ -511,12 +558,24 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "research_conditional_transfer_entropy_k5": Adapter(
             "b649.conditional_te:BigLottoConditionalTEK5Adapter"
         ),
+        "research_cwmc_borda10_interleaved_tail_k5_r8": Adapter(
+            "b649.borda_interleaved_k5:BordaInterleavedTailK5"
+        ),
+        "research_cwmc_consensus_borda10_ascending_k5_r6": Adapter(
+            "b649.consensus_k5:ConsensusAscendingSupplementK5"
+        ),
+        "research_cwmc_consensus_borda10_ranked_k5_r6": Adapter(
+            "b649.consensus_k5:ConsensusRankedSupplementK5"
+        ),
         "research_cwmc_fixed_disjoint_k5_r2": Adapter(
             "b649.wide_marginal_coverage:FixedDisjointK5"
         ),
         "research_cwmc_fixed_k5": Adapter("b649.marginal_coverage:FixedLayoutK5"),
         "research_cwmc_low_overlap_k5": Adapter("b649.marginal_coverage:LowOverlapK5"),
         "research_cwmc_rank30_consecutive_k5_r3": Adapter("b649.rank30_k5:Rank30K5"),
+        "research_cwmc_rank30_interleaved_tail_k5_r6": Adapter(
+            "b649.tail_blocks_k5:InterleavedRank30TailK5"
+        ),
         "research_cwmc_rank30_serpentine_k5_r3": Adapter("b649.rank30_k5:Rank30SerpentineK5"),
         "research_cwmc_uniform_k5": Adapter("b649.marginal_coverage:UniformCoverageK5"),
         "research_cwmc_uniform_pool10_k5_r2": Adapter(
@@ -562,6 +621,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "research_cwmc_weighted_pool15_k5_r2": Adapter(
             "b649.wide_marginal_coverage:WeightedPool15K5"
         ),
+        "research_k5_switch_r9_orthogonal_quick_251": Adapter(
+            "b649.switch_r9:BigLottoSwitchR9Adapter"
+        ),
     },
     "P638": {
         "cold_complement_2bet": Formula(
@@ -598,8 +660,20 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "power_apriori_ext_4bet__warmup_successor_v1": Formula(
             "p638.wave2:_apriori_ext_4bet_tickets", groups=4, min_history=100
         ),
+        "power_biglotto_asm_3bet__source_v1": Formula(
+            "p638.source_v1:_asm_source_v1", groups=3, min_history=30
+        ),
+        "power_biglotto_auto_optimizer_alpha_25bet__source_v1": Formula(
+            "p638.source_v1:_auto_optimizer_source_v1", groups=25, min_history=30
+        ),
         "power_biglotto_backtest_10bet": Formula(
             "shared.portable_wave4:_backtest_10bet", groups=10, min_history=30
+        ),
+        "power_biglotto_cag_3bet__source_v1": Formula(
+            "p638.source_v1:_cag_source_v1", groups=3, min_history=30
+        ),
+        "power_biglotto_cold_hunter_1bet": Formula(
+            "p638.wave6:cold_hunter", groups=1, min_history=30
         ),
         "power_biglotto_core_satellite_12bet": Formula(
             "shared.portable_wave4:_core_satellite_12bet", groups=12, min_history=30
@@ -610,11 +684,26 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "power_biglotto_diversified_ensemble_v6_3bet": Formula(
             "shared.portable_wave5:_diversified_ensemble_v6", groups=3, min_history=30
         ),
+        "power_biglotto_dm_dms_2bet__source_v1": Formula(
+            "p638.source_v1:_dm_dms_source_v1", groups=2, min_history=30
+        ),
+        "power_biglotto_dms_1bet__source_v1": Formula(
+            "p638.source_v1:_dms_solo_source_v1", groups=1, min_history=30
+        ),
+        "power_biglotto_dms_3bet__source_v1": Formula(
+            "p638.source_v1:_dms_source_v1", groups=3, min_history=30
+        ),
+        "power_biglotto_dynamic_frequency_1bet": Formula(
+            "shared.portable_wave3:_dynamic_frequency_tickets", groups=1, min_history=200
+        ),
         "power_biglotto_echo_2bet": Formula(
             "shared.portable_wave4:_echo_2bet", groups=2, min_history=30
         ),
         "power_biglotto_elite_7bet": Formula(
             "shared.portable_wave4:_elite_7bet", groups=7, min_history=30
+        ),
+        "power_biglotto_enhanced_dual_2bet__source_v1": Formula(
+            "p638.source_v1:_enhanced_dual_source_v1", groups=2, min_history=100
         ),
         "power_biglotto_exhaustive_audit_3bet": Formula(
             "shared.portable_wave5:_exhaustive_audit_3bet", groups=3, min_history=50
@@ -622,29 +711,81 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "power_biglotto_five_me_5bet": Formula(
             "shared.portable_wave4:_five_me_5bet", groups=5, min_history=30
         ),
+        "power_biglotto_gap_pressure_1bet": Formula(
+            "p638.wave6:gap_pressure", groups=1, min_history=30
+        ),
         "power_biglotto_gemini_phase2_7bet": Formula(
             "shared.portable_wave3:_gemini_phase2_tickets", groups=7, min_history=100
+        ),
+        "power_biglotto_gemini_v1_2bet__source_v1": Formula(
+            "p638.source_v1:_gemini_v1_source_v1", groups=2, min_history=50
+        ),
+        "power_biglotto_graph_predictor_1bet": Formula(
+            "shared.portable_wave3:_graph_predictor_tickets", groups=1, min_history=30
         ),
         "power_biglotto_high_prize_trend_7bet": Formula(
             "shared.portable_wave4:_high_prize_trend_7bet", groups=7, min_history=30
         ),
+        "power_biglotto_hot_cooccurrence_1bet": Formula(
+            "shared.portable_wave3:_hot_cooccurrence_tickets", groups=1, min_history=30
+        ),
+        "power_biglotto_hpsb_1bet__source_v1": Formula(
+            "p638.source_v1:_hpsb_source_v1", groups=1, min_history=30
+        ),
+        "power_biglotto_moderate_rank_1bet": Formula(
+            "p638.wave6:moderate_rank", groups=1, min_history=30
+        ),
         "power_biglotto_mwsc_3bet": Formula(
             "shared.portable_wave5:_mwsc_3bet", groups=3, min_history=30
+        ),
+        "power_biglotto_optimized_ensemble_1bet": Formula(
+            "shared.portable_wave4:_optimized_ensemble", groups=1, min_history=30
         ),
         "power_biglotto_p0_echo_2bet": Formula(
             "shared.portable_wave3:_p0_echo_tickets", groups=2, min_history=30
         ),
+        "power_biglotto_pure_cold_1bet": Formula("p638.wave6:pure_cold", groups=1, min_history=30),
         "power_biglotto_random_core_satellite_3bet": Formula(
             "shared.portable_wave5:_random_core_satellite", groups=3, min_history=30
         ),
         "power_biglotto_random_zone_split_3bet": Formula(
             "shared.portable_wave5:_random_zone_split", groups=3, min_history=30
         ),
+        "power_biglotto_rebound_aware_1bet": Formula(
+            "p638.wave6:rebound_aware", groups=1, min_history=30
+        ),
+        "power_biglotto_short_window_deviation_1bet": Formula(
+            "p638.wave6:short_window_deviation", groups=1, min_history=30
+        ),
         "power_biglotto_smart_2bet": Formula(
             "shared.portable_wave4:_smart_2bet", groups=2, min_history=30
         ),
         "power_biglotto_tme_3bet": Formula(
             "shared.portable_wave4:_tme_3bet", groups=3, min_history=30
+        ),
+        "power_biglotto_tme_optimizer_4bet__source_v1": Formula(
+            "p638.source_v1:_tme_optimizer_source_v1", groups=4, min_history=30
+        ),
+        "power_biglotto_two_bet_elite_2bet__source_v1": Formula(
+            "p638.source_v1:_two_bet_elite_source_v1", groups=2, min_history=30
+        ),
+        "power_biglotto_two_bet_optimizer_2bet__source_v1": Formula(
+            "p638.source_v1:_two_bet_optimizer_source_v1", groups=2, min_history=30
+        ),
+        "power_biglotto_two_bet_optimizer_v2_2bet__source_v1": Formula(
+            "p638.source_v1:_two_bet_optimizer_v2_source_v1", groups=2, min_history=30
+        ),
+        "power_biglotto_variant_history_11bet__source_v1": Formula(
+            "p638.source_v1:_variant_history_source_v1", groups=11, min_history=30
+        ),
+        "power_biglotto_zdp_3bet__source_v1": Formula(
+            "p638.source_v1:_zdp_source_v1", groups=3, min_history=30
+        ),
+        "power_biglotto_zone_balance_5bet__source_v1": Formula(
+            "p638.source_v1:_zone_balance_five_source_v1", groups=5, min_history=30
+        ),
+        "power_biglotto_zone_momentum_1bet": Formula(
+            "p638.wave6:zone_momentum", groups=1, min_history=30
         ),
         "power_biglotto_zone_split_3bet": Formula(
             "shared.portable_wave4:_zone_split_3bet", groups=3, min_history=30
@@ -694,8 +835,29 @@ ENTRIES: dict[str, dict[str, Method]] = {
             "p638.source_fft:_pp3_freqort_source_fft_tickets", groups=4, min_history=30
         ),
         "research_power_fixed_best_known_layout_k10_r1": Fixed(10),
+        "research_power_fixed_best_known_layout_k11_flr2": Fixed(11, "11-flr2"),
         "research_power_fixed_best_known_layout_k11_r1": Fixed(11),
+        "research_power_fixed_best_known_layout_k11_r2": Fixed(11, "11-r2"),
+        "research_power_fixed_best_known_layout_k12_flr2": Fixed(12, "12-flr2"),
         "research_power_fixed_best_known_layout_k12_r1": Fixed(12),
+        "research_power_fixed_best_known_layout_k12_r2": Fixed(12, "12-r2"),
+        "research_power_fixed_best_known_layout_k13_r1": Fixed(13, "13-r1"),
+        "research_power_fixed_best_known_layout_k14_r1": Fixed(14, "14-r1"),
+        "research_power_fixed_best_known_layout_k15_flr2": Fixed(15, "15-flr2"),
+        "research_power_fixed_best_known_layout_k15_r1": Fixed(15, "15-r1"),
+        "research_power_fixed_best_known_layout_k16_flr2": Fixed(16, "16-flr2"),
+        "research_power_fixed_best_known_layout_k16_r1": Fixed(16, "16-r1"),
+        "research_power_fixed_best_known_layout_k17_flr2": Fixed(17, "17-flr2"),
+        "research_power_fixed_best_known_layout_k17_r1": Fixed(17, "17-r1"),
+        "research_power_fixed_best_known_layout_k18_flr2": Fixed(18, "18-flr2"),
+        "research_power_fixed_best_known_layout_k18_r1": Fixed(18, "18-r1"),
+        "research_power_fixed_best_known_layout_k19_r1": Fixed(19, "19-r1"),
+        "research_power_fixed_best_known_layout_k20_flr2": Fixed(20, "20-flr2"),
+        "research_power_fixed_best_known_layout_k20_r1": Fixed(20, "20-r1"),
+        "research_power_fixed_best_known_layout_k21_flr3": Fixed(21, "21-flr3"),
+        "research_power_fixed_best_known_layout_k22_flr3": Fixed(22, "22-flr3"),
+        "research_power_fixed_best_known_layout_k23_flr3": Fixed(23, "23-flr3"),
+        "research_power_fixed_best_known_layout_k24_flr3": Fixed(24, "24-flr3"),
         "research_power_fixed_best_known_layout_k6_r1": Fixed(6),
         "research_power_fixed_best_known_layout_k7_r1": Fixed(7),
         "research_power_fixed_best_known_layout_k8_r1": Fixed(8),
@@ -723,11 +885,30 @@ ENTRIES: dict[str, dict[str, Method]] = {
         ),
         "p0b_539_3bet_f_cold_fmid": Adapter("t539.fourier4:Daily539P0bFourierColdFmidAdapter"),
         "p0c_539_3bet_f_cold_x2": Adapter("t539.fourier4:Daily539P0cFourierColdX2Adapter"),
+        "research_t539_fixed_best_known_layout_k13_r1": Fixed(13),
+        "research_t539_fixed_best_known_layout_k14_r1": Fixed(14),
+        "research_t539_fixed_best_known_layout_k15_r1": Fixed(15),
+        "research_t539_fixed_best_known_layout_k16_flr2": Fixed(16, "16-flr2"),
+        "research_t539_fixed_best_known_layout_k16_r1": Fixed(16),
+        "research_t539_fixed_best_known_layout_k17_flr2": Fixed(17, "17-flr2"),
+        "research_t539_fixed_best_known_layout_k17_r1": Fixed(17),
+        "research_t539_fixed_best_known_layout_k18_r1": Fixed(18),
+        "research_t539_fixed_best_known_layout_k19_flr2": Fixed(19, "19-flr2"),
+        "research_t539_fixed_best_known_layout_k19_r1": Fixed(19),
+        "research_t539_fixed_best_known_layout_k20_flr2": Fixed(20, "20-flr2"),
+        "research_t539_fixed_best_known_layout_k20_r1": Fixed(20),
+        "research_t539_fixed_best_known_layout_k21_flr3": Fixed(21, "21-flr3"),
+        "research_t539_fixed_best_known_layout_k22_flr3": Fixed(22, "22-flr3"),
+        "research_t539_fixed_best_known_layout_k23_flr3": Fixed(23, "23-flr3"),
+        "research_t539_fixed_best_known_layout_k24_flr3": Fixed(24, "24-flr3"),
         "research_t539_fixed_best_known_layout_k6_r1": Fixed(6),
         "research_t539_fixed_best_known_layout_k8_r1": Fixed(8),
         "research_t539_fixed_best_known_layout_k9_r1": Fixed(9),
         "t539_biglotto_asm_3bet": Formula(
             "shared.portable_wave5:_asm_3bet", groups=3, min_history=1
+        ),
+        "t539_biglotto_asm_3bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_asm", groups=3, min_history=1
         ),
         "t539_biglotto_attention_replay_1bet": Formula(
             "shared.portable_wave3:_attention_replay_tickets", groups=1, min_history=1
@@ -735,11 +916,17 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "t539_biglotto_auto_optimizer_alpha_25bet": Formula(
             "shared.portable_wave4:_auto_optimizer_25bet", groups=25, min_history=1
         ),
+        "t539_biglotto_auto_optimizer_alpha_25bet_sourcefix": Formula(
+            "t539.source_parity_zone:source_auto_optimizer_portfolio", groups=25, min_history=1
+        ),
         "t539_biglotto_backtest_10bet": Formula(
             "shared.portable_wave4:_backtest_10bet", groups=10, min_history=1
         ),
         "t539_biglotto_cag_3bet": Formula(
             "shared.portable_wave5:_cag_3bet", groups=3, min_history=1
+        ),
+        "t539_biglotto_cag_3bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_cag", groups=3, min_history=1
         ),
         "t539_biglotto_cold_hunter_1bet": Adapter(
             "t539.b649_batch15:Daily539BigLottoColdHunterAdapter"
@@ -753,10 +940,22 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "t539_biglotto_diversified_ensemble_v6_3bet": Formula(
             "shared.portable_wave5:_diversified_ensemble_v6", groups=3, min_history=1
         ),
+        "t539_biglotto_diversified_ensemble_v6_3bet_sourcefix": Formula(
+            "t539.source_parity_last:source_diversified", groups=3, min_history=1
+        ),
         "t539_biglotto_dm_dms_2bet": Adapter("t539.b649_batch15:Daily539BigLottoDmDmsAdapter"),
+        "t539_biglotto_dm_dms_2bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_dm_dms", groups=2, min_history=1
+        ),
         "t539_biglotto_dms_1bet": Adapter("t539.b649_batch15:Daily539BigLottoDmsAdapter"),
+        "t539_biglotto_dms_1bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_dms_solo", groups=1, min_history=1
+        ),
         "t539_biglotto_dms_3bet": Formula(
             "shared.portable_wave5:_dms_3bet", groups=3, min_history=20
+        ),
+        "t539_biglotto_dms_3bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_dms", groups=3, min_history=20
         ),
         "t539_biglotto_dynamic_frequency_1bet": Formula(
             "shared.portable_wave3:_dynamic_frequency_tickets", groups=1, min_history=200
@@ -770,6 +969,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "t539_biglotto_enhanced_dual_2bet": Formula(
             "shared.portable_wave5:_enhanced_dual_2bet", groups=2, min_history=100
         ),
+        "t539_biglotto_enhanced_dual_2bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_enhanced_dual", groups=2, min_history=100
+        ),
         "t539_biglotto_exhaustive_audit_3bet": Formula(
             "shared.portable_wave5:_exhaustive_audit_3bet", groups=3, min_history=50
         ),
@@ -782,8 +984,14 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "t539_biglotto_gemini_phase2_7bet": Formula(
             "shared.portable_wave3:_gemini_phase2_tickets", groups=7, min_history=100
         ),
+        "t539_biglotto_gemini_phase2_7bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_phase2", groups=7, min_history=100
+        ),
         "t539_biglotto_gemini_v1_2bet": Formula(
             "shared.portable_wave4:_gemini_v1_2bet", groups=2, min_history=50
+        ),
+        "t539_biglotto_gemini_v1_2bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_gemini_v1", groups=2, min_history=50
         ),
         "t539_biglotto_graph_predictor_1bet": Formula(
             "shared.portable_wave3:_graph_predictor_tickets", groups=1, min_history=1
@@ -796,6 +1004,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
         ),
         "t539_biglotto_hpsb_1bet": Formula(
             "shared.portable_wave5:_hpsb_1bet", groups=1, min_history=1
+        ),
+        "t539_biglotto_hpsb_1bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_hpsb", groups=1, min_history=1
         ),
         "t539_biglotto_moderate_rank_1bet": Adapter(
             "t539.b649_batch15:Daily539BigLottoModerateRankAdapter"
@@ -836,26 +1047,50 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "t539_biglotto_tme_optimizer_4bet": Formula(
             "shared.portable_wave4:_tme_optimizer", groups=4, min_history=1
         ),
+        "t539_biglotto_tme_optimizer_4bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_tme_optimizer", groups=4, min_history=1
+        ),
         "t539_biglotto_two_bet_elite_2bet": Formula(
             "shared.portable_wave4:_two_bet_elite", groups=2, min_history=1
+        ),
+        "t539_biglotto_two_bet_elite_2bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_elite", groups=2, min_history=1
         ),
         "t539_biglotto_two_bet_final_2bet": Formula(
             "shared.portable_wave4:_two_bet_final", groups=2, min_history=1
         ),
+        "t539_biglotto_two_bet_final_2bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_optimizer_final", groups=2, min_history=1
+        ),
         "t539_biglotto_two_bet_optimizer_2bet": Formula(
             "shared.portable_wave4:_two_bet_optimizer", groups=2, min_history=1
+        ),
+        "t539_biglotto_two_bet_optimizer_2bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_gemini_v1", groups=2, min_history=1
         ),
         "t539_biglotto_two_bet_optimizer_v2_2bet": Formula(
             "shared.portable_wave4:_two_bet_optimizer_v2", groups=2, min_history=1
         ),
+        "t539_biglotto_two_bet_optimizer_v2_2bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_optimizer_v2", groups=2, min_history=1
+        ),
         "t539_biglotto_variant_history_11bet": Formula(
             "shared.portable_wave4:_variant_history_11bet", groups=11, min_history=20
+        ),
+        "t539_biglotto_variant_history_11bet_sourcefix": Formula(
+            "t539.source_parity_extra:source_variant_history", groups=11, min_history=20
         ),
         "t539_biglotto_zdp_3bet": Formula(
             "shared.portable_wave5:_zdp_3bet", groups=3, min_history=1
         ),
+        "t539_biglotto_zdp_3bet_sourcefix": Formula(
+            "t539.source_parity_last:source_zdp", groups=3, min_history=1
+        ),
         "t539_biglotto_zone_balance_5bet": Formula(
             "shared.portable_wave3:_zone_balance_tickets", groups=5, min_history=1
+        ),
+        "t539_biglotto_zone_balance_5bet_sourcefix": Formula(
+            "t539.source_parity_zone:source_zone_balance_portfolio", groups=5, min_history=1
         ),
         "t539_biglotto_zone_momentum_1bet": Adapter(
             "t539.b649_batch15:Daily539BigLottoZoneMomentumAdapter"
@@ -884,4 +1119,201 @@ KEEP_IF_EQUAL = {
     "legacy_biglotto__auto_discovery_biglotto__06bcb164db84",
     "legacy_biglotto__auto_optimizer_alpha__7eaa9572e384",
     "legacy_biglotto__covering_strategy_research__214ecc206fc9",
+}
+
+# 舊系統登記過、還沒有結果的策略。資料庫裡沒有的話，補算時會先登記並啟用。
+ADDED: dict[str, tuple[str, ...]] = {
+    "B649": (
+        "biglotto__test_4bet_dcb__3c7e3e661ad8__rank_successor",
+        "biglotto__test_4bet_dcb__3c7e3e661ad8__rank_successor_layout",
+        "legacy_biglotto__anti_consensus_strategy__a454ddd26cef__source_parity_v1",
+        "legacy_biglotto__anti_consensus_strategy__a454ddd26cef__source_parity_v1_layout",
+        "legacy_biglotto__backtest_apriori__2abb53765703__source_parity_v1",
+        "legacy_biglotto__backtest_apriori__2abb53765703__source_parity_v1_layout",
+        "legacy_biglotto__backtest_sum_constraint__acb3b118300d__source_order_v1",
+        "legacy_biglotto__biglotto_diversified_ensemble_v6__8caaac8fcb5d__source_parity_v1",
+        "legacy_biglotto__biglotto_diversified_ensemble_v6__8caaac8fcb5d__source_parity_v1_layout",
+        "legacy_biglotto__covering_strategy_research__214ecc206fc9__source_order_v1",
+        "legacy_biglotto__frontend_auto_optimize_strategy__a121d28125c6__source_parity_v1",
+        "legacy_biglotto__frontend_auto_optimize_strategy__a121d28125c6__source_parity_v1_layout",
+        "legacy_biglotto__frontend_unified_ensemble_combined__8f1183a9d8a7__source_parity_v1",
+        "legacy_biglotto__frontend_unified_ensemble_combined__8f1183a9d8a7__source_parity_v1_layout",
+        "research_biglotto_eh03_k5_saved_portfolio_gate_v1",
+        "research_biglotto_eh06_k5_event_kernel_gate_v1",
+        "research_biglotto_eh07_k5_nvar_gate_v1",
+        "research_biglotto_eh08_k5_h0_persistence_gate_v1",
+        "research_biglotto_eh11_k5_saved_portfolio_gate_v1",
+        "research_biglotto_eh12_k5_saved_portfolio_gate_v1",
+        "research_biglotto_eh15_k5_changepoint_gate_v1",
+        "research_biglotto_fixed_best_known_layout_k11_r1",
+        "research_biglotto_fixed_best_known_layout_k12_r1",
+        "research_biglotto_fixed_best_known_layout_k13_r1",
+        "research_biglotto_fixed_best_known_layout_k14_r1",
+        "research_biglotto_fixed_best_known_layout_k15_r1",
+        "research_biglotto_fixed_best_known_layout_k16_r1",
+        "research_biglotto_fixed_best_known_layout_k17_r1",
+        "research_biglotto_fixed_best_known_layout_k18_r1",
+        "research_biglotto_fixed_best_known_layout_k19_r1",
+        "research_biglotto_fixed_best_known_layout_k20_r1",
+        "research_biglotto_fixed_best_known_layout_k21_flr5",
+        "research_biglotto_fixed_best_known_layout_k22_flr5",
+        "research_biglotto_fixed_best_known_layout_k23_flr5",
+        "research_biglotto_fixed_best_known_layout_k25_flr6",
+        "research_biglotto_fixed_best_known_layout_k26_flr5",
+        "research_biglotto_fixed_best_known_layout_k27_flr5",
+        "research_biglotto_fixed_best_known_layout_k28_flr5",
+        "research_biglotto_fixed_best_known_layout_k29_flr5",
+        "research_biglotto_fixed_best_known_layout_k30_flr5",
+        "research_biglotto_fixed_best_known_layout_k35_flr6",
+        "research_biglotto_fixed_best_known_layout_k40_flr6",
+        "research_biglotto_fixed_best_known_layout_k45_flr5",
+        "research_biglotto_fixed_best_known_layout_k50_flr5",
+        "research_biglotto_fixed_best_known_layout_k54_flr6",
+        "research_biglotto_fixed_best_known_layout_k9_r1",
+        "research_biglotto_fixed_r3_control_k25_flr6",
+        "research_biglotto_fixed_r3_control_k35_flr6",
+        "research_biglotto_fixed_r3_control_k40_flr6",
+        "research_biglotto_fixed_r3_control_k54_flr6",
+        "research_cwmc_borda10_interleaved_tail_k5_r8",
+        "research_cwmc_consensus_borda10_ascending_k5_r6",
+        "research_cwmc_consensus_borda10_ranked_k5_r6",
+        "research_cwmc_rank30_interleaved_tail_k5_r6",
+        "research_k5_switch_r9_orthogonal_quick_251",
+        "research_k5_switch_r9_orthogonal_quick_251_layout",
+    ),
+    "P638": (
+        "power_biglotto_asm_3bet__source_v1",
+        "power_biglotto_asm_3bet__source_v1_layout",
+        "power_biglotto_auto_optimizer_alpha_25bet__source_v1",
+        "power_biglotto_auto_optimizer_alpha_25bet__source_v1_layout",
+        "power_biglotto_backtest_10bet",
+        "power_biglotto_cag_3bet__source_v1",
+        "power_biglotto_cag_3bet__source_v1_layout",
+        "power_biglotto_cold_hunter_1bet",
+        "power_biglotto_deviation_2bet",
+        "power_biglotto_diversified_ensemble_v6_3bet",
+        "power_biglotto_dm_dms_2bet__source_v1",
+        "power_biglotto_dm_dms_2bet__source_v1_layout",
+        "power_biglotto_dms_1bet__source_v1",
+        "power_biglotto_dms_3bet__source_v1",
+        "power_biglotto_dms_3bet__source_v1_layout",
+        "power_biglotto_dynamic_frequency_1bet",
+        "power_biglotto_echo_2bet",
+        "power_biglotto_elite_7bet",
+        "power_biglotto_enhanced_dual_2bet__source_v1",
+        "power_biglotto_enhanced_dual_2bet__source_v1_layout",
+        "power_biglotto_exhaustive_audit_3bet",
+        "power_biglotto_five_me_5bet",
+        "power_biglotto_gap_pressure_1bet",
+        "power_biglotto_gemini_phase2_7bet",
+        "power_biglotto_gemini_v1_2bet__source_v1",
+        "power_biglotto_gemini_v1_2bet__source_v1_layout",
+        "power_biglotto_graph_predictor_1bet",
+        "power_biglotto_hot_cooccurrence_1bet",
+        "power_biglotto_hpsb_1bet__source_v1",
+        "power_biglotto_moderate_rank_1bet",
+        "power_biglotto_mwsc_3bet",
+        "power_biglotto_optimized_ensemble_1bet",
+        "power_biglotto_p0_echo_2bet",
+        "power_biglotto_pure_cold_1bet",
+        "power_biglotto_random_core_satellite_3bet",
+        "power_biglotto_random_zone_split_3bet",
+        "power_biglotto_rebound_aware_1bet",
+        "power_biglotto_short_window_deviation_1bet",
+        "power_biglotto_smart_2bet",
+        "power_biglotto_tme_3bet",
+        "power_biglotto_tme_optimizer_4bet__source_v1",
+        "power_biglotto_tme_optimizer_4bet__source_v1_layout",
+        "power_biglotto_two_bet_elite_2bet__source_v1",
+        "power_biglotto_two_bet_elite_2bet__source_v1_layout",
+        "power_biglotto_two_bet_optimizer_2bet__source_v1",
+        "power_biglotto_two_bet_optimizer_2bet__source_v1_layout",
+        "power_biglotto_two_bet_optimizer_v2_2bet__source_v1",
+        "power_biglotto_two_bet_optimizer_v2_2bet__source_v1_layout",
+        "power_biglotto_variant_history_11bet__source_v1",
+        "power_biglotto_variant_history_11bet__source_v1_layout",
+        "power_biglotto_zdp_3bet__source_v1",
+        "power_biglotto_zdp_3bet__source_v1_layout",
+        "power_biglotto_zone_balance_5bet__source_v1",
+        "power_biglotto_zone_balance_5bet__source_v1_layout",
+        "power_biglotto_zone_momentum_1bet",
+        "power_biglotto_zone_split_3bet",
+        "research_power_fixed_best_known_layout_k11_flr2",
+        "research_power_fixed_best_known_layout_k11_r2",
+        "research_power_fixed_best_known_layout_k12_flr2",
+        "research_power_fixed_best_known_layout_k12_r2",
+        "research_power_fixed_best_known_layout_k13_r1",
+        "research_power_fixed_best_known_layout_k14_r1",
+        "research_power_fixed_best_known_layout_k15_flr2",
+        "research_power_fixed_best_known_layout_k15_r1",
+        "research_power_fixed_best_known_layout_k16_flr2",
+        "research_power_fixed_best_known_layout_k16_r1",
+        "research_power_fixed_best_known_layout_k17_flr2",
+        "research_power_fixed_best_known_layout_k17_r1",
+        "research_power_fixed_best_known_layout_k18_flr2",
+        "research_power_fixed_best_known_layout_k18_r1",
+        "research_power_fixed_best_known_layout_k19_r1",
+        "research_power_fixed_best_known_layout_k20_flr2",
+        "research_power_fixed_best_known_layout_k20_r1",
+        "research_power_fixed_best_known_layout_k21_flr3",
+        "research_power_fixed_best_known_layout_k22_flr3",
+        "research_power_fixed_best_known_layout_k23_flr3",
+        "research_power_fixed_best_known_layout_k24_flr3",
+    ),
+    "T539": (
+        "research_t539_fixed_best_known_layout_k13_r1",
+        "research_t539_fixed_best_known_layout_k14_r1",
+        "research_t539_fixed_best_known_layout_k15_r1",
+        "research_t539_fixed_best_known_layout_k16_flr2",
+        "research_t539_fixed_best_known_layout_k16_r1",
+        "research_t539_fixed_best_known_layout_k17_flr2",
+        "research_t539_fixed_best_known_layout_k17_r1",
+        "research_t539_fixed_best_known_layout_k18_r1",
+        "research_t539_fixed_best_known_layout_k19_flr2",
+        "research_t539_fixed_best_known_layout_k19_r1",
+        "research_t539_fixed_best_known_layout_k20_flr2",
+        "research_t539_fixed_best_known_layout_k20_r1",
+        "research_t539_fixed_best_known_layout_k21_flr3",
+        "research_t539_fixed_best_known_layout_k22_flr3",
+        "research_t539_fixed_best_known_layout_k23_flr3",
+        "research_t539_fixed_best_known_layout_k24_flr3",
+        "t539_biglotto_asm_3bet_sourcefix",
+        "t539_biglotto_asm_3bet_sourcefix_layout",
+        "t539_biglotto_auto_optimizer_alpha_25bet_sourcefix",
+        "t539_biglotto_auto_optimizer_alpha_25bet_sourcefix_layout",
+        "t539_biglotto_cag_3bet_sourcefix",
+        "t539_biglotto_cag_3bet_sourcefix_layout",
+        "t539_biglotto_diversified_ensemble_v6_3bet_sourcefix",
+        "t539_biglotto_diversified_ensemble_v6_3bet_sourcefix_layout",
+        "t539_biglotto_dm_dms_2bet_sourcefix",
+        "t539_biglotto_dm_dms_2bet_sourcefix_layout",
+        "t539_biglotto_dms_1bet_sourcefix",
+        "t539_biglotto_dms_1bet_sourcefix_layout",
+        "t539_biglotto_dms_3bet_sourcefix",
+        "t539_biglotto_dms_3bet_sourcefix_layout",
+        "t539_biglotto_enhanced_dual_2bet_sourcefix",
+        "t539_biglotto_enhanced_dual_2bet_sourcefix_layout",
+        "t539_biglotto_gemini_phase2_7bet_sourcefix",
+        "t539_biglotto_gemini_phase2_7bet_sourcefix_layout",
+        "t539_biglotto_gemini_v1_2bet_sourcefix",
+        "t539_biglotto_gemini_v1_2bet_sourcefix_layout",
+        "t539_biglotto_hpsb_1bet_sourcefix",
+        "t539_biglotto_hpsb_1bet_sourcefix_layout",
+        "t539_biglotto_tme_optimizer_4bet_sourcefix",
+        "t539_biglotto_tme_optimizer_4bet_sourcefix_layout",
+        "t539_biglotto_two_bet_elite_2bet_sourcefix",
+        "t539_biglotto_two_bet_elite_2bet_sourcefix_layout",
+        "t539_biglotto_two_bet_final_2bet_sourcefix",
+        "t539_biglotto_two_bet_final_2bet_sourcefix_layout",
+        "t539_biglotto_two_bet_optimizer_2bet_sourcefix",
+        "t539_biglotto_two_bet_optimizer_2bet_sourcefix_layout",
+        "t539_biglotto_two_bet_optimizer_v2_2bet_sourcefix",
+        "t539_biglotto_two_bet_optimizer_v2_2bet_sourcefix_layout",
+        "t539_biglotto_variant_history_11bet_sourcefix",
+        "t539_biglotto_variant_history_11bet_sourcefix_layout",
+        "t539_biglotto_zdp_3bet_sourcefix",
+        "t539_biglotto_zdp_3bet_sourcefix_layout",
+        "t539_biglotto_zone_balance_5bet_sourcefix",
+        "t539_biglotto_zone_balance_5bet_sourcefix_layout",
+    ),
 }

@@ -19,7 +19,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Final
+from typing import Final, cast
 
 from msa.strategies.base import LotteryType
 
@@ -52,6 +52,13 @@ DAILY539_GAME: Final = TargetGameSpec(
 )
 
 
+POWERLOTTO_GAME: Final = TargetGameSpec(
+    lottery_type=LotteryType.POWER_LOTTO,
+    maximum=38,
+    pick_count=6,
+)
+
+
 type NumberHistory = tuple[tuple[int, ...], ...]
 
 
@@ -62,6 +69,23 @@ type TicketSet = tuple[Ticket, ...]
 
 
 type TicketPredictor = Callable[[NumberHistory, TargetGameSpec], Ticket]
+
+
+def validate_ticket(value: object, game: TargetGameSpec, context: str) -> Ticket:
+    """Validate and sort one target-native ticket."""
+
+    if type(value) is not tuple:
+        raise ValueError(f"{context}: expected an exact tuple")
+    raw = cast(tuple[object, ...], value)
+    if len(raw) != game.pick_count or not all(type(number) is int for number in raw):
+        raise ValueError(f"{context}: expected {game.pick_count} exact integers")
+    validated = cast(tuple[int, ...], raw)
+    numbers = tuple(sorted(validated))
+    if len(set(numbers)) != game.pick_count or any(
+        number < game.minimum or number > game.maximum for number in numbers
+    ):
+        raise ValueError(f"{context}: ticket is outside the target game contract")
+    return numbers
 
 
 def _ticket(numbers: list[int] | tuple[int, ...], game: TargetGameSpec) -> Ticket:
