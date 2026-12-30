@@ -167,9 +167,12 @@ def test_a_worktree_uses_the_data_of_the_main_folder(tmp_path: Path) -> None:
 
 
 def test_worktrees_stay_in_their_place_and_do_not_pile_up() -> None:
-    allowed = [str(MAIN), str(MAIN / ".claude/worktrees/a"), "/x/.codex/worktrees/b/repo"]
+    allowed = [
+        str(MAIN), str(MAIN.parent / ".task-worktrees/a"), str(MAIN / ".claude/worktrees/b"),
+        "/x/.codex/worktrees/c/repo",
+    ]  # fmt: skip
     assert check_worktrees(allowed) == []
-    assert "只能放在" in check_worktrees([str(MAIN), str(MAIN.parent / "copy")])[0]
+    assert "只能建在" in check_worktrees([str(MAIN), str(MAIN.parent / "copy")])[0]
     many = [str(MAIN / f".claude/worktrees/{number}") for number in range(4)]
     assert check_worktrees(many) == ["有 4 個工作樹，最多 3 個。先刪掉已合併的"]
 

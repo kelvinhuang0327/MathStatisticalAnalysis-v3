@@ -75,13 +75,13 @@ def check_worktree() -> list[str]:
 
 
 def check_worktrees(paths: list[str]) -> list[str]:
-    """工作樹只能放在 App 的固定位置，合併後就刪除，才不會越積越多。"""
+    """工作樹只能放在固定位置，合併後就刪除，才不會越積越多。"""
+    allowed = (MAIN.parent / ".task-worktrees", MAIN / ".claude" / "worktrees")
     extra = [path for path in paths if Path(path) != MAIN]
     problems = [
-        f"{Path(path).name}：工作樹只能放在 .claude/worktrees/，或 Codex 自己的 .codex/worktrees/"
+        f"{Path(path).name}：工作樹只能建在上一層的 .task-worktrees/"
         for path in extra
-        if not Path(path).is_relative_to(MAIN / ".claude" / "worktrees")
-        and "/.codex/worktrees/" not in path
+        if not any(map(Path(path).is_relative_to, allowed)) and "/.codex/worktrees/" not in path
     ]
     if len(extra) > MAX_WORKTREES:
         problems.append(f"有 {len(extra)} 個工作樹，最多 {MAX_WORKTREES} 個。先刪掉已合併的")
