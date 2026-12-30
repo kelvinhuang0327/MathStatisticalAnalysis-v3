@@ -1,0 +1,206 @@
+"""畫面用的 API：只讀、用語乾淨，保留期與空窗期不外露。"""
+
+import sqlite3
+from collections.abc import Sequence
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+import reference
+from msa.api import create_app
+from msa.chance import random_chance
+from msa.details import CURVE_SKIPS, curve, find
+from msa.groups import pack, pack_outcome
+from msa.periods import BOUNDARIES
+from msa.ranking import Window, margin, rank
+from msa.scoring import score_version
+from msa.store import SCHEMA, State, Store
+from msa.wording import scan_text
+
+TOTAL = 320
+END = BOUNDARIES["T539"].selection_end
+PERIODS = [
+    *range(BOUNDARIES["T539"].first + 1, BOUNDARIES["T539"].first + 1 + TOTAL - 50),
+    *range(END - 49, END + 1),
+]
+WIN, LOSE = pack("T539", [1, 2, 30, 31, 32]), pack("T539", [20, 21, 22, 23, 24])
+
+
+def add(
+    store: Store, name: str, played: Sequence[tuple[State, tuple[int, ...]]], groups: int = 1,
+    parent: int | None = None,
+) -> int:  # fmt: skip
+    version = store.add_version(
+        store.add_strategy("T539", name, groups), "v1", "code", {}, parent=parent
+    )
+    store.activate(version)
+    rows = zip(PERIODS[-len(played) :], played, strict=True)
+    store.add_results(version, [(period, state, chosen) for period, (state, chosen) in rows])
+    score_version(store, version)
+    return version
+
+
+@pytest.fixture
+def database(tmp_path: Path) -> Path:
+    path = tmp_path / "store"
+    store = Store(path, create=True)
+    outcome = pack_outcome("T539", [1, 2, 3, 4, 5])
+    store.add_periods("T539", [(period, "2026-01-01", outcome) for period in PERIODS])
+    win, lose = (State.COMPLETE, (WIN,)), (State.COMPLETE, (LOSE,))
+    good = add(store, "daily539_apart_1bet", [lose] * 200 + [win] * 120)
+    add(store, "daily539_apart_1bet_layout", [win] * 100 + [lose] * 220, parent=good)
+    add(store, "t539_biglotto_late_1bet", [(State.WARMUP, ())] * 30 + [win] * 290)
+    add(store, "daily539_apart_2bet", [(State.COMPLETE, (LOSE, WIN))] * 320, groups=2)
+    store.close()
+    return path
+
+
+@pytest.fixture
+def client(tmp_path: Path, database: Path) -> TestClient:
+    return TestClient(create_app(tmp_path, database), base_url="http://127.0.0.1")
+
+
+def code_of(database: Path, name: str) -> str:
+    with sqlite3.connect(database) as db:
+        found = db.execute("SELECT code FROM strategy WHERE name=?", (name,)).fetchone()
+    return str(found[0])
+
+
+def test_choices_come_from_the_database(client: TestClient) -> None:
+    body = client.get("/api/options").json()
+    assert [item["label"] for item in body["windows"]] == [str(window) for window in Window]
+    groups = {item["category"]: item["groups"] for item in body["categories"]}
+    assert groups["T539"] == [{"groups": 1, "strategies": 3}, {"groups": 2, "strategies": 1}]
+    assert groups["B649"] == []
+
+
+def test_ranking_page_is_the_ranking_function(client: TestClient, database: Path) -> None:
+    response = client.get("/api/ranking", params={"category": "T539", "groups": 1, "window": "300"})
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    expected = rank(Store(database, read_only=True), "T539", 1, Window.RECENT_300)
+    assert (body["periods"], body["first"], body["last"]) == (300, PERIODS[-300], END)
+    assert body["baseline"] == pytest.approx(float(expected.baseline))
+    assert [(row["code"], row["rank"], row["successes"]) for row in body["rows"]] == [
+        (row.code, row.rank, row.successes) for row in expected.rows
+    ]
+    late = body["rows"][-1]
+    assert (late["title"], late["rank"], late["rate"]) == ("late", None, None)
+    assert late["reason"] == "期數不足 290 / 300（暖機 10 期）"
+
+
+def test_margin_is_the_usual_range_of_luck() -> None:
+    assert margin(Fraction(1, 2), 100) == pytest.approx(0.098)
+    assert margin(Fraction(1455, 10000), 750) == pytest.approx(0.0252, abs=1e-4)
+
+
+@pytest.mark.parametrize(
+    ("params", "status"),
+    [
+        ({"category": "X", "groups": 1, "window": "50"}, 404),
+        ({"category": "T539", "groups": 9, "window": "50"}, 404),
+        ({"category": "T539", "groups": 1, "window": "7"}, 404),
+        ({"category": "T539", "groups": 1, "window": "750"}, 409),  # 挑選期不夠長
+    ],
+)
+def test_impossible_conditions_are_explained(
+    client: TestClient, params: dict[str, str | int], status: int
+) -> None:
+    response = client.get("/api/ranking", params=params)
+    assert response.status_code == status
+    assert response.json()["detail"]
+
+
+def test_strategy_page(client: TestClient, database: Path) -> None:
+    code = code_of(database, "daily539_apart_1bet")
+    body = client.get(f"/api/strategies/{code}").json()
+    assert (body["title"], body["groups"]) == ("apart", 1)
+    assert [(item["window"], item["ranked"]) for item in body["windows"]] == [
+        ("300", 2), ("50", 2), ("all", 3),
+    ]  # fmt: skip
+    assert body["windows"][1]["result"]["rank"] == 1
+    assert [(item["relation"], item["result"]["title"]) for item in body["related"]] == [
+        ("結構版", "apart（結構版）"),
+        ("不同組數", "apart"),
+    ]
+    other = body["related"][1]["result"]
+    assert (other["rank"], other["rate"]) == (None, 1.0)
+    assert other["difference"] == pytest.approx(1 - float(random_chance("T539-1", 2)))
+    notes = {item["phase"]: item["note"] for item in body["segments"]}
+    assert notes == {
+        "挑選期": "完成 320 期",
+        "保留期": "封存中，不顯示成績",
+        "空窗期": "不計算成績",
+        "切換後": "還沒有結果",
+    }
+
+
+def test_curve_counts_from_the_first_scored_period(database: Path) -> None:
+    store = Store(database, read_only=True)
+    points = curve(store, find(store, code_of(database, "daily539_apart_1bet")))
+    assert (points[0].evaluated, points[0].rate) == (CURVE_SKIPS, 0)
+    assert (points[-1].period, points[-1].evaluated, points[-1].rate) == (END, 320, Fraction(3, 8))
+    assert len({point.evaluated for point in points}) == len(points) <= 120
+    single = Fraction(reference.SINGLE["T539-1"], reference.outcomes("T539"))
+    assert {point.baseline for point in points} == {single}
+
+
+def test_records_are_paged_from_new_to_old(client: TestClient, database: Path) -> None:
+    code = code_of(database, "t539_biglotto_late_1bet")
+    first = client.get(f"/api/strategies/{code}/periods").json()
+    assert [row["period"] for row in first["records"]] == PERIODS[:-21:-1]
+    assert first["more"]
+    row = first["records"][0]
+    assert (row["numbers"], row["second"], row["success"]) == ([1, 2, 3, 4, 5], None, True)
+    (played,) = row["groups"]
+    assert (played["numbers"], played["hits"], played["success"]) == ([1, 2, 30, 31, 32], 2, True)
+    last = client.get(f"/api/strategies/{code}/periods", params={"before": PERIODS[5]}).json()
+    assert [row["state"] for row in last["records"]] == ["暖機"] * 5
+    assert not last["more"]
+
+
+def test_sealed_periods_stay_hidden(client: TestClient, database: Path) -> None:
+    """保留期的實際結果可以存在資料庫，但策略的逐期紀錄不會讀到那裡。"""
+    store = Store(database)
+    outcome = pack_outcome("T539", [1, 2, 3, 4, 5])
+    after = BOUNDARIES["T539"].gap_end + 1
+    store.add_periods("T539", [(period, "2026-01-01", outcome) for period in range(END + 1, after)])
+    # 模擬有人繞過資料庫的保護，把保留期的結果塞進來。
+    store.db.execute("DROP TRIGGER result_checked")
+    version = find(store, code_of(database, "daily539_apart_1bet")).version
+    store.db.execute("INSERT INTO result VALUES(?,?,'暖機',x'')", (version, END + 1))
+    store.db.execute(SCHEMA["result_checked"])
+    store.close()
+    code = code_of(database, "daily539_apart_1bet")
+    records = client.get(f"/api/strategies/{code}/periods").json()["records"]
+    assert max(row["period"] for row in records) == END
+    notes = client.get(f"/api/strategies/{code}").json()["segments"]
+    assert notes[0]["note"] == "完成 320 期"
+
+
+def test_every_answer_uses_only_approved_wording(client: TestClient, database: Path) -> None:
+    code = code_of(database, "t539_biglotto_late_1bet")
+    for path in (
+        "/api/options", "/api/ranking?category=T539&groups=1&window=50",
+        f"/api/strategies/{code}", f"/api/strategies/{code}/periods", "/api/strategies/none",
+    ):  # fmt: skip
+        assert list(scan_text(path, client.get(path).text)) == []
+
+
+def test_missing_or_foreign_database_is_explained(tmp_path: Path) -> None:
+    path = tmp_path / "store"
+    client = TestClient(create_app(tmp_path, path), base_url="http://127.0.0.1")
+    missing = client.get("/api/options")
+    assert (missing.status_code, path.exists()) == (404, False)
+    assert "還沒有資料" in missing.json()["detail"]
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE other(x)")
+    assert client.get("/api/options").status_code == 500
+
+
+def test_screens_cannot_write(database: Path) -> None:
+    store = Store(database, read_only=True)
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        store.db.execute("DELETE FROM score")

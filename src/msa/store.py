@@ -189,11 +189,12 @@ def _digest(*parts: object) -> str:
 
 
 class Store:
-    def __init__(self, path: Path, *, create: bool = False) -> None:
+    def __init__(self, path: Path, *, create: bool = False, read_only: bool = False) -> None:
         """平常只開啟既有的檔案；create 只建立新檔，不會動到已經存在的檔案。"""
         if create:
             path.touch(exist_ok=False)
-        self.db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)
+        mode = "ro" if read_only else "rw"
+        self.db = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True)
         self.db.isolation_level = None
         self.db.execute("PRAGMA foreign_keys=ON")
         if create:

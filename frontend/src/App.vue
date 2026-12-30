@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { watchEffect } from 'vue'
+
 import { PAGES, usePage } from './page'
 import { useTheme } from './theme'
 import NextView from './views/NextView.vue'
@@ -8,6 +10,9 @@ import StatusView from './views/StatusView.vue'
 const page = usePage()
 const { theme, toggle } = useTheme()
 const views = { ranking: RankingView, next: NextView, status: StatusView }
+watchEffect(() => {
+  document.title = `${PAGES.find((item) => item.id === page.value)?.label} · MSA`
+})
 </script>
 
 <template>
