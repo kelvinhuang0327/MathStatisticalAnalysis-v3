@@ -1,0 +1,38 @@
+[project]
+name = "msa"
+version = "0.1.0"
+description = "數學統計分析：策略排行、下期組合與逐期紀錄"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = "==3.13.*"
+dependencies = [
+    "fastapi>=0.139.0",
+    # 固定版本：策略的計算結果可能隨 numpy 版本改變。升級時要重跑新舊比對。
+    "numpy==2.5.2",
+    "uvicorn>=0.51.0",
+]
+
+[project.scripts]
+msa = "msa.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9.6,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.4",
+    "pytest>=9.1.1",
+    "ruff>=0.15.21",
+]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]

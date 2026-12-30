@@ -1,0 +1,19 @@
+# 執行環境與產物
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+frontend/dist/
+.DS_Store
+
+# 資料只留在本機，不進公開庫
+/data/
+/work/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+.env
+.env.*

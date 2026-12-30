@@ -1,0 +1,72 @@
+"""唯一的指令入口。新功能加在 `msa run` 裡，不另外新增工具。"""
+
+import argparse
+import socket
+import sys
+import threading
+import time
+import webbrowser
+from collections.abc import Sequence
+from pathlib import Path
+
+import uvicorn
+
+from msa.api import create_app
+from msa.frontend import FrontendError, ensure_built
+
+ROOT = Path(__file__).resolve().parents[2]
+HOST = "127.0.0.1"
+DEFAULT_PORT = 8630
+
+
+def port_is_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((HOST, port))
+        except OSError:
+            return False
+    return True
+
+
+def _open_when_ready(server: uvicorn.Server, url: str) -> None:
+    while not server.should_exit:
+        if server.started:
+            webbrowser.open(url)
+            return
+        time.sleep(0.1)
+
+
+def run(port: int, open_browser: bool) -> int:
+    if not port_is_free(port):
+        print(f"連接埠 {port} 已被使用。請改用其他號碼，例如 --port {port + 1}", file=sys.stderr)
+        return 1
+    try:
+        dist = ensure_built(ROOT / "frontend")
+    except FrontendError as error:
+        print(error, file=sys.stderr)
+        return 1
+
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(dist), host=HOST, port=port, log_level="warning")
+    )
+    url = f"http://{HOST}:{port}/"
+    print(f"已啟動：{url}（按 Ctrl+C 結束）", flush=True)
+    if open_browser:
+        threading.Thread(target=_open_when_ready, args=(server, url), daemon=True).start()
+    server.run()
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="msa", description="數學統計分析")
+    commands = parser.add_subparsers(dest="command", required=True)
+    run_parser = commands.add_parser("run", help="啟動系統並開啟畫面")
+    run_parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    run_parser.add_argument("--no-browser", action="store_true", help="不要自動開啟瀏覽器")
+    args = parser.parse_args(argv)
+    return run(args.port, not args.no_browser)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
