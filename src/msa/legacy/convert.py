@@ -4,6 +4,7 @@
 - 最多 4 個程序讀取與計算，只由主程序寫入。
 """
 
+import signal
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -52,6 +53,7 @@ _worker: tuple[LegacyDatabase, Periods, KnownShapes]
 
 def _start_worker(path: Path, periods: Periods) -> None:
     global _worker
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # 由主程序決定何時停止
     _worker = (LegacyDatabase(path), periods, {})
 
 

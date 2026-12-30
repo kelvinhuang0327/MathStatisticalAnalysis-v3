@@ -30,6 +30,14 @@ class Report:
         """什麼都沒比到不算相同。"""
         return self.groups > 0 and not self.differences
 
+    def add(self, other: "Report") -> "Report":
+        self.strategies += other.strategies
+        self.periods += other.periods
+        self.groups += other.groups
+        self.uneven += other.uneven
+        self.differences += other.differences
+        return self
+
     def kinds(self) -> dict[str, int]:
         return dict(Counter(d.kind for d in self.differences))
 
@@ -56,43 +64,59 @@ def _left_out_for_uneven_groups(old: Record, new: Record, usual: int) -> bool:
     return new == Record(State.UNEVEN) and old.state is State.COMPLETE and len(old.groups) != usual
 
 
-def compare(old: Source, new: Source, keys: Iterable[Key] | None = None) -> Report:
-    """比對兩邊。指定 keys 時只比這些策略，否則連策略清單也要相同。"""
+def compare_catalog(old: Source, new: Source) -> Report:
+    """策略清單與每一期的實際結果。"""
+    ours, theirs = set(old.strategies()), set(new.strategies())
     report = Report()
-    if keys is None:
-        ours, theirs = set(old.strategies()), set(new.strategies())
-        report.differences += [Difference("少了策略", k) for k in sorted(ours - theirs)]
-        report.differences += [Difference("多了策略", k) for k in sorted(theirs - ours)]
-        chosen = sorted(ours & theirs)
-    else:
-        chosen = sorted(set(keys))
+    report.differences += [Difference("少了策略", key) for key in sorted(ours - theirs)]
+    report.differences += [Difference("多了策略", key) for key in sorted(theirs - ours)]
+    return report.add(_compare_outcomes(old, new, {key.category for key in ours & theirs}))
 
-    for category in sorted({k.category for k in chosen} & set(CATEGORIES)):
+
+def _compare_outcomes(old: Source, new: Source, categories: set[str]) -> Report:
+    report = Report()
+    for category in sorted(categories & set(CATEGORIES)):
         a, b = old.outcomes(category), new.outcomes(category)
         report.differences += [
             Difference("實際結果不同", category, p) for p in sorted(a.keys() | b.keys())
             if a.get(p) != b.get(p)
         ]  # fmt: skip
+    return report
 
-    for key in chosen:
-        try:
-            a_results, b_results = old.results(key), new.results(key)
-        except ConflictError as error:
-            report.differences.append(Difference("重複但內容不同", key, detail=str(error)))
-            continue
-        report.strategies += 1
-        sizes = Counter(len(record.groups) for record in a_results.values() if record.groups)
-        usual = max(sizes, key=lambda size: (sizes[size], size), default=0)
-        for period in sorted(a_results.keys() | b_results.keys()):
-            a_record, b_record = a_results.get(period), b_results.get(period)
-            if a_record is None:
-                report.differences.append(Difference("多了期數", key, period))
-            elif b_record is None:
-                report.differences.append(Difference("少了期數", key, period))
-            elif _left_out_for_uneven_groups(a_record, b_record, usual):
-                report.uneven += 1
-            else:
-                report.periods += 1
-                report.groups += len(a_record.groups)
-                report.differences += compare_records(key, period, a_record, b_record)
+
+def compare_strategy(old: Source, new: Source, key: Key) -> Report:
+    report = Report()
+    try:
+        a_results, b_results = old.results(key), new.results(key)
+    except ConflictError as error:
+        report.differences.append(Difference("重複但內容不同", key, detail=str(error)))
+        return report
+    report.strategies = 1
+    sizes = Counter(len(record.groups) for record in a_results.values() if record.groups)
+    usual = max(sizes, key=lambda size: (sizes[size], size), default=0)
+    for period in sorted(a_results.keys() | b_results.keys()):
+        a_record, b_record = a_results.get(period), b_results.get(period)
+        if a_record is None:
+            report.differences.append(Difference("多了期數", key, period))
+        elif b_record is None:
+            report.differences.append(Difference("少了期數", key, period))
+        elif _left_out_for_uneven_groups(a_record, b_record, usual):
+            report.uneven += 1
+        else:
+            report.periods += 1
+            report.groups += len(a_record.groups)
+            report.differences += compare_records(key, period, a_record, b_record)
+    return report
+
+
+def compare(old: Source, new: Source, keys: Iterable[Key] | None = None) -> Report:
+    """比對兩邊。指定 keys 時只比這些策略，否則連策略清單也要相同。"""
+    if keys is None:
+        report = compare_catalog(old, new)
+        chosen = set(old.strategies()) & set(new.strategies())
+    else:
+        chosen = set(keys)
+        report = _compare_outcomes(old, new, {key.category for key in chosen})
+    for key in sorted(chosen):
+        report.add(compare_strategy(old, new, key))
     return report
