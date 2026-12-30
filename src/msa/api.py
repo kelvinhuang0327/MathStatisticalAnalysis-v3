@@ -1,19 +1,21 @@
-"""本機網頁服務：API 與編譯好的畫面。這裡只讀資料庫，不計算成績。"""
+"""本機網頁服務：API 與編譯好的畫面。這裡只讀資料庫；補算交給 msa.backfill。"""
 
 import shutil
 import sqlite3
-from collections.abc import Awaitable, Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from msa import CATEGORIES, __version__, details, upcoming
 from msa.answers import (
+    BackfillStatus,
     CategoryOption,
     CategoryStatus,
     CurvePoint,
@@ -34,6 +36,7 @@ from msa.answers import (
     WindowResult,
     WorkStatus,
 )
+from msa.backfill import BackfillError, Runner, missing
 from msa.groups import unpack
 from msa.naming import title
 from msa.places import DATABASE, WORK, work_states
@@ -116,27 +119,53 @@ def _category_status(store: Store, category: str) -> CategoryStatus:
     ).fetchone()
     return CategoryStatus(
         category=category, periods=periods, last=last, last_date=day,
-        strategies=strategies, scored=scored,
+        strategies=strategies, scored=scored, missing=missing(store, category),
     )  # fmt: skip
 
 
+def _backfill_status(runner: Runner) -> BackfillStatus:
+    progress = runner.progress
+    return BackfillStatus(
+        running=runner.running,
+        stopping=runner.stopping,
+        done=progress.done if progress else 0,
+        total=progress.total if progress else None,
+        problems=list(progress.problems) if progress else [],
+        error=runner.error,
+    )
+
+
 def create_app(
-    dist: Path, database: Path = DATABASE, source: upcoming.Source = lambda _: None
+    dist: Path,
+    database: Path = DATABASE,
+    source: upcoming.Source = lambda _: None,
+    runner: Runner | None = None,
 ) -> FastAPI:
+    working = runner or Runner()
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        working.close()
+
     app = FastAPI(
         title="MSA",
         version=__version__,
         docs_url=None,
         redoc_url=None,
         openapi_url="/api/openapi.json",
+        lifespan=lifespan,
     )
     # 只接受本機網址，避免外部網頁借瀏覽器連進來。
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.middleware("http")
-    async def always_fresh(
+    async def guarded(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
+        # 會改變狀態的請求要帶這個標頭。別的網站沒有辦法讓瀏覽器代送。
+        if request.method not in ("GET", "HEAD") and request.headers.get("x-msa") != "1":
+            return JSONResponse({"detail": "只接受本機畫面送出的要求"}, 403)
         response = await call_next(request)
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
@@ -288,7 +317,21 @@ def create_app(
                 WorkStatus(title=WORK[purpose], running=running)
                 for purpose, running in work_states().items()
             ],
+            backfill=_backfill_status(working),
         )
+
+    @app.post("/api/backfill", status_code=202)
+    def start_backfill() -> BackfillStatus:
+        try:
+            working.start()
+        except BackfillError as error:
+            raise HTTPException(409, str(error)) from error
+        return _backfill_status(working)
+
+    @app.delete("/api/backfill", status_code=202)
+    def stop_backfill() -> BackfillStatus:
+        working.stop()
+        return _backfill_status(working)
 
     app.mount("/", StaticFiles(directory=dist, html=True), name="frontend")
     return app

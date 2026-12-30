@@ -5,8 +5,9 @@ import App from '../src/App.vue'
 
 const STATUS = {
   version: '0.1.0', free_bytes: 1e11, database_bytes: 1e8, database_changed_at: '2026-12-30T15:11:00Z',
-  categories: [{ category: 'B649', periods: 1, last: 1, last_date: null, strategies: 1, scored: 1 }],
+  categories: [{ category: 'B649', periods: 1, last: 1, last_date: null, strategies: 1, scored: 1, missing: 0 }],
   work: [],
+  backfill: { running: false, stopping: false, done: 0, total: null, problems: [], error: null },
 }
 const healthy = { ok: true, json: async () => STATUS }
 

@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 
-import { useRequest, type SystemStatus } from '../api'
+import { send, useRequest, type Backfill, type SystemStatus } from '../api'
 import ProblemNote from '../components/ProblemNote.vue'
 import { daysSince, moment, size } from '../format'
 
-const LOW_SPACE = 5e9
+const LOW_SPACE = 2e9
 const OLD_DAYS = 7
+const REFRESH_MS = 2000
 
 const { data, problem, loading, load } = useRequest<SystemStatus>(() => '/api/status')
 const old = computed(
@@ -15,6 +16,29 @@ const old = computed(
       (item) => item.last_date !== null && daysSince(item.last_date) > OLD_DAYS,
     ) ?? [],
 )
+
+const missing = computed(
+  () => data.value?.categories.reduce((sum, item) => sum + item.missing, 0) ?? 0,
+)
+const refused = ref<string | null>(null)
+
+async function change(method: 'POST' | 'DELETE') {
+  refused.value = null
+  try {
+    await send<Backfill>(method, '/api/backfill')
+  } catch (error) {
+    refused.value = error instanceof Error ? error.message : String(error)
+  }
+  await load()
+}
+
+// 補算時持續更新進度。
+let timer = 0
+watch(data, (status) => {
+  window.clearTimeout(timer)
+  if (status?.backfill.running) timer = window.setTimeout(load, REFRESH_MS)
+})
+onUnmounted(() => window.clearTimeout(timer))
 </script>
 
 <template>
@@ -38,6 +62,7 @@ const old = computed(
             <th scope="col" class="number">期數</th>
             <th scope="col" class="number">啟用的策略</th>
             <th scope="col" class="number">已計分</th>
+            <th scope="col" class="number">還沒計算</th>
           </tr>
         </thead>
         <tbody>
@@ -48,10 +73,45 @@ const old = computed(
             <td class="number">{{ item.periods.toLocaleString() }}</td>
             <td class="number">{{ item.strategies.toLocaleString() }}</td>
             <td class="number">{{ item.scored.toLocaleString() }}</td>
+            <td class="number">{{ item.missing.toLocaleString() }}</td>
           </tr>
         </tbody>
       </table>
     </div>
+
+    <h2>補算</h2>
+    <template v-if="data.backfill.running">
+      <p role="status">
+        <template v-if="data.backfill.total === null">正在找出還沒計算的期數…</template>
+        <template v-else>
+          已完成 {{ data.backfill.done.toLocaleString() }} /
+          {{ data.backfill.total.toLocaleString() }} 筆
+        </template>
+      </p>
+      <p class="actions">
+        <button type="button" :disabled="data.backfill.stopping" @click="change('DELETE')">
+          {{ data.backfill.stopping ? '正在停止…' : '停止' }}
+        </button>
+        <span class="soft">可以隨時停止，已完成的會保留。</span>
+      </p>
+    </template>
+    <p v-else class="actions">
+      <button type="button" :disabled="missing === 0" @click="change('POST')">補算</button>
+      <span class="soft">{{
+        missing === 0
+          ? '啟用中的策略每一期都算過了。'
+          : `啟用中的策略還有 ${missing.toLocaleString()} 筆沒有計算。只新增，不會改變已有的結果。`
+      }}</span>
+    </p>
+    <p v-if="refused ?? data.backfill.error" class="notice" role="alert">
+      {{ refused ?? data.backfill.error }}
+    </p>
+    <template v-if="data.backfill.problems.length">
+      <p class="notice" role="alert">有 {{ data.backfill.problems.length }} 個策略沒有補算：</p>
+      <ul>
+        <li v-for="problem in data.backfill.problems" :key="problem">{{ problem }}</li>
+      </ul>
+    </template>
 
     <h2>空間</h2>
     <dl>
@@ -59,7 +119,7 @@ const old = computed(
       <dd>
         {{ size(data.free_bytes) }}
         <span v-if="data.free_bytes < LOW_SPACE" class="problem-text"
-          >▼ 低於 {{ size(LOW_SPACE) }}，大量補算前先騰出空間</span
+          >▼ 空間偏少，低於 1 GB 就不能補算</span
         >
       </dd>
       <dt>資料庫</dt>

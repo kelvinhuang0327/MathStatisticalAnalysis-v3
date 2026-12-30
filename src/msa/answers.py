@@ -153,6 +153,18 @@ class CategoryStatus(BaseModel):
     last_date: date | None
     strategies: int
     scored: int
+    missing: int
+
+
+class BackfillStatus(BaseModel):
+    """最近一次補算。還沒開始計算時 total 是空的。"""
+
+    running: bool
+    stopping: bool
+    done: int
+    total: int | None
+    problems: list[str]
+    error: str | None
 
 
 class WorkStatus(BaseModel):
@@ -167,3 +179,4 @@ class SystemStatus(BaseModel):
     database_changed_at: datetime
     categories: list[CategoryStatus]
     work: list[WorkStatus]
+    backfill: BackfillStatus

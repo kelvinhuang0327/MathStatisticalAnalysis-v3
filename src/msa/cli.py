@@ -12,7 +12,9 @@ from pathlib import Path
 
 import uvicorn
 
+from msa import CATEGORIES
 from msa.api import create_app
+from msa.backfill import BackfillError, Progress, backfill
 from msa.frontend import FrontendError, ensure_built
 from msa.legacy import forecasts
 from msa.legacy.baseline import BaselineError
@@ -83,6 +85,33 @@ def convert(source: Path) -> int:
     return 0
 
 
+def fill() -> int:
+    signal.signal(signal.SIGINT, _stop_once)
+    started = shown = time.monotonic()
+
+    def show(progress: Progress) -> None:
+        nonlocal shown
+        now = time.monotonic()
+        if progress.done in (0, progress.total) or now - shown >= 10:
+            shown = now
+            print(
+                f"  已補 {progress.done} / {progress.total}（{now - started:.0f} 秒）", flush=True
+            )
+
+    try:
+        finished = backfill(CATEGORIES, show)
+    except (PlaceError, BackfillError, StoreError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("已停止。已經寫入的都保留，重新執行會接續。", file=sys.stderr)
+        return 130
+    for problem in finished.problems:
+        print(problem, file=sys.stderr)
+    print("沒有缺少的期數。" if not finished.total else "補算完成。")
+    return 1 if finished.problems else 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="msa", description="數學統計分析")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -92,9 +121,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_parser.add_argument(
         "--convert", type=Path, metavar="舊正式庫", help="轉入舊系統的全部結果，核對通過才啟用"
     )
+    run_parser.add_argument(
+        "--backfill", action="store_true", help="只補算缺少的期數，不啟動畫面；可以隨時中斷"
+    )
     args = parser.parse_args(argv)
     if args.convert:
         return convert(args.convert)
+    if args.backfill:
+        return fill()
     return run(args.port, not args.no_browser)
 
 
