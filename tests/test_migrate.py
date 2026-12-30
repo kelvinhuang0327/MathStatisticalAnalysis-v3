@@ -119,6 +119,17 @@ def test_missing_source_and_low_space_are_explained(
     assert "請先騰出空間" in capsys.readouterr().err
 
 
+def test_a_draft_that_fails_its_check_is_not_used(
+    source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(store: Store) -> None:
+        raise migrate.MigrationError("沒有通過檢查")
+
+    monkeypatch.setattr(migrate, "_check_draft", refuse)
+    assert run(source) == 1
+    assert not places.DATABASE.exists()
+
+
 def test_periods_outside_the_selection_phase_are_refused(source: Path) -> None:
     assert run(source) == 0
     store = Store(places.DATABASE)

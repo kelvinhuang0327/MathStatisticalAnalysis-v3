@@ -131,7 +131,9 @@ def test_the_same_work_cannot_run_twice(main: Path) -> None:
             pass
         other.kill()
     with working("convert"):  # 對方當掉後不必手動解鎖
-        pass
+        with pytest.raises(PlaceError, match="已經有一份"), working("convert"):
+            pass
+        assert folder.exists()
 
 
 def test_unknown_work_and_worktrees_are_refused(
