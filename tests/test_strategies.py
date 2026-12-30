@@ -1,0 +1,352 @@
+"""策略程式：輸出不能變、只能看更早的期次、換排法要正確。
+
+這裡的期次是用固定種子造出來的，不是真的。預期結果由舊系統的程式算出，所以也是新舊比對。
+"""
+
+import random
+from collections import Counter, defaultdict
+from collections.abc import Iterable
+from datetime import date, timedelta
+from hashlib import sha256
+
+import pytest
+
+from msa.chance import exact_ways
+from msa.groups import SHAPES, is_valid, pack
+from msa.strategies import Strategy, find
+from msa.strategies.base import Draw, InsufficientHistory, NoGroups, Numbers, Target
+from msa.strategies.catalog import ENTRIES
+from msa.strategies.layouts import best_layouts, improved, on_best_layout
+
+
+def draws(category: str, count: int) -> tuple[Draw, ...]:
+    """期號從 96 年開始，會跨過 99 → 100 年位數變多的地方。"""
+    rng = random.Random(f"{category} 測試期次")
+    shape, day, rows = SHAPES[category], date(2007, 1, 2), []
+    year, number = 96, 0
+    for _ in range(count):
+        number += 1
+        if number > 80:
+            year, number = year + 1, 1
+        numbers = rng.sample(range(1, shape.pool + 1), shape.size + (category == "B649"))
+        second = rng.randint(1, 8) if category == "P638" else None
+        if category == "B649":
+            second = numbers.pop()
+        rows.append(Draw(f"{year}{number:06d}", day.isoformat(), tuple(sorted(numbers)), second))
+        day += timedelta(days=4)
+    return tuple(rows)
+
+
+def outcome(strategy: Strategy, rows: tuple[Draw, ...], at: int) -> tuple[int, ...] | str:
+    try:
+        return strategy.pick(rows[:at], Target(rows[at].draw, rows[at].date))
+    except InsufficientHistory:
+        return "暖機"
+    except NoGroups:
+        return "不出組合"
+    except Exception:  # 舊系統把其他錯誤記成失敗
+        return "失敗"
+
+
+# 各檔案裡全部策略的結果摘要，由舊系統的程式算出。改了演算法就會不同，不能只更新數字。
+EXPECTED = {
+    "B649": {
+        "b649.2bet_hedging": "f980b1494dca",
+        "b649.anti_consensus": "44644e2f1e62",
+        "b649.apriori": "c2dfa7b43403",
+        "b649.batch15": "f83bb8b7002e",
+        "b649.batch16": "27d3e1c4f060",
+        "b649.batch17": "5cabee096b19",
+        "b649.batch18": "413c5789836f",
+        "b649.bocpd_conditional_portfolio": "38d00c86650c",
+        "b649.causal_hypergeometric_transition": "9afd767517a9",
+        "b649.causal_renewal_hazard": "fa060c438301",
+        "b649.composite_quick_predict_5bet": "0e7964b5d81a",
+        "b649.concentrated_pool": "003d8faf56dc",
+        "b649.conditional_te": "fa060c438301",
+        "b649.constraint_filter": "47c3da8d8a73",
+        "b649.cooccurrence_graph": "e26dda0b53c8",
+        "b649.cross_k5": "0e7964b5d81a",
+        "b649.dcb_rank_successor": "025e65fda3c9",
+        "b649.disjoint_repair": "1f7738e3994b",
+        "b649.eh_k5_gates": "57caa8c7c3e8",
+        "b649.front12_k5": "0e7964b5d81a",
+        "b649.frontend_auto_optimize_causal": "18a0e65eeb5f",
+        "b649.frontend_bayesian": "59128919ea08",
+        "b649.frontend_collaborative": "76972d5d36e3",
+        "b649.frontend_deviation": "09eac39a3074",
+        "b649.frontend_frequency": "4b4d5ed53a7f",
+        "b649.frontend_hot_cold": "f8acb11af88b",
+        "b649.frontend_markov": "dcc1a840cfc1",
+        "b649.frontend_ml": "d1b47860a29f",
+        "b649.frontend_monte_carlo": "0fd9e31a0fcc",
+        "b649.frontend_number_pairs": "0523837f332c",
+        "b649.frontend_odd_even": "f65e665788df",
+        "b649.frontend_statistical_analysis": "56ef18b14bba",
+        "b649.frontend_sum_range": "809a612b9851",
+        "b649.frontend_trend": "4171460c7e17",
+        "b649.frontend_unified_ensemble": "46f817abf6d1",
+        "b649.frontend_wheeling": "22451593659a",
+        "b649.frontend_zone_balance": "de8182f6ebf2",
+        "b649.horizon_minimax": "c653e889a8ea",
+        "b649.marginal_coverage": "5df816bf2bd5",
+        "b649.minimal_dual_bet": "b95d3de5b9b8",
+        "b649.orthogonal_2bet": "a8a765e6ac17",
+        "b649.orthogonal_5bet": "0e7964b5d81a",
+        "b649.power_fourier_rhythm": "0e7964b5d81a",
+        "b649.quad_strike": "105db17626d4",
+        "b649.quick_ml_pattern_bounds": "f377e11f0d0a",
+        "b649.quickml_corrected_successor_v2": "f377e11f0d0a",
+        "b649.radical_gap": "1f678e300abe",
+        "b649.radical_recorded_successor": "d761f1302696",
+        "b649.rank30_k5": "38d00c86650c",
+        "b649.selected": "8a8e07d67d30",
+        "b649.smart_multi_bet": "9d8bae36d4be",
+        "b649.source_history_wave5": "ee6fdadfcd80",
+        "b649.source_wave11": "0e7964b5d81a",
+        "b649.source_wave12": "8d025ee18026",
+        "b649.source_wave27": "c27658deb1da",
+        "b649.source_wave28": "90708d6b41cd",
+        "b649.source_wave29": "e5c7909fa792",
+        "b649.source_wave31": "f17190a83670",
+        "b649.source_wave33": "bbae81a889ec",
+        "b649.source_wave40": "7fb58425314a",
+        "b649.source_wave41": "dfbf7fd2f691",
+        "b649.source_wave9": "329f77dae723",
+        "b649.swap_k5": "5df816bf2bd5",
+        "b649.unified_portfolio_successors": "2b57e145149e",
+        "b649.warmup_successors": "3d95d6870e03",
+        "b649.wave1": "f6ce07e0502e",
+        "b649.wave10": "c4e25eba958c",
+        "b649.wave11": "3daacad6a02d",
+        "b649.wave12": "da3a7c478a14",
+        "b649.wave13": "4fec96cbd777",
+        "b649.wave14": "db9768ffd0ca",
+        "b649.wave2": "3a0bb956c81e",
+        "b649.wave2_intake": "969d664905c4",
+        "b649.wave3": "c055f217304a",
+        "b649.wave4": "4349aff63b19",
+        "b649.wave5": "3b6d56a1b5a8",
+        "b649.wave6": "56d7afa2d442",
+        "b649.wave7": "0819a27d5094",
+        "b649.wave8": "f9562404f6ec",
+        "b649.wave9": "77f076453c71",
+        "b649.wide_marginal_coverage": "84e61ef7eeca",
+    },
+    "P638": {
+        "fixed": "a2fcab7a3266",
+        "p638.source_fft": "79ddec0bcf39",
+        "p638.wave2": "51d9237a4a05",
+        "shared.p638_wave1": "aab9613d7d7c",
+        "shared.portable_wave3": "38f62d88e00f",
+        "shared.portable_wave4": "c68a606676df",
+        "shared.portable_wave5": "895d4658375b",
+    },
+    "T539": {
+        "fixed": "814e8a5c1bcb",
+        "shared.portable_wave3": "44b5ea0f00bd",
+        "shared.portable_wave4": "4490ffa024c9",
+        "shared.portable_wave5": "20429d9cf6f7",
+        "t539.acb_markov_midfreq": "8c5da1373063",
+        "t539.b649_batch15": "2263386540a8",
+        "t539.fourier4": "a08c2e1e204f",
+        "t539.portfolio_f4cold": "a60a42b9122f",
+        "t539.portfolio_frequency": "3595c66a1c05",
+        "t539.portfolio_phase2": "bf74d8c52bba",
+        "t539.single_legacy": "c62237f1d5a0",
+        "t539.wave1": "00b558d14710",
+        "t539.zone_gap": "882d4e317d60",
+    },
+}
+
+# 期序修正版（全部）與結構版（每種組數一個）的結果摘要，同樣由舊系統算出。
+VARIANTS = {
+    "B649": {
+        "b649_new_horizon_minimax_disagreement_r1_layout": "c653e889a8ea",
+        "biglotto__3bet_optimizer__2835d6cb20c5__rank_successor__source_order_v1": "d1ac594cac95",
+        "biglotto__3bet_optimizer__2835d6cb20c5__rank_successor__source_order_v1_layout": "9cf1341ebd03",
+        "biglotto__test_4bet_dcb__3c7e3e661ad8__rank_successor__source_order_v1": "9f6767df8604",
+        "biglotto__test_4bet_dcb__3c7e3e661ad8__rank_successor__source_order_v1_layout": "17ba93d237b7",
+        "biglotto__test_cluster_cover__5b43959e7c55__rank_successor__source_order_v1": "315c1cc1916d",
+        "biglotto__test_ecp__c9d5ac6decdd__rank_successor__source_order_v1": "dae0aa342b6c",
+        "biglotto_deviation_2bet_bet2_layout": "9dc4a44f2132",
+        "legacy_biglotto__anti_consensus_strategy__a454ddd26cef_layout": "4392ca622800",
+        "legacy_biglotto__auto_discovery_biglotto__06bcb164db84_layout": "a266a7f34ee7",
+        "legacy_biglotto__auto_optimizer_alpha__7eaa9572e384__source_order_v1": "dab4122f8f0d",
+        "legacy_biglotto__auto_optimizer_alpha__7eaa9572e384__source_order_v1_layout": "53ea721034e2",
+        "legacy_biglotto__backtest_10bet_biglotto__054e85b088be_layout": "a77b7a86556d",
+        "legacy_biglotto__backtest_apriori__2abb53765703_layout": "4ee087b3d64e",
+        "legacy_biglotto__backtest_radical_strategy__e54cc0812bc6__source_order_v1": "bdf583fca8f7",
+        "legacy_biglotto__biglotto_2bet_final__7eaedb330a07__source_order_v1": "0999f9b5237f",
+        "legacy_biglotto__biglotto_2bet_optimizer__898ac9e38876__source_order_v1": "0999f9b5237f",
+        "legacy_biglotto__biglotto_2bet_optimizer_v2__783226366ac3__source_order_v1": "f4f1f0c51b79",
+        "legacy_biglotto__biglotto_3bet_optimizer__2835d6cb20c5__source_order_v1": "d1ac594cac95",
+        "legacy_biglotto__biglotto_tme_optimizer__62c6cb676bad__source_order_v1": "d44a6d629667",
+        "legacy_biglotto__core_satellite__2e82891003b3_layout": "e6d951bd69b8",
+        "legacy_biglotto__covering_strategy_research__214ecc206fc9_layout": "7caadfa98d02",
+        "legacy_biglotto__high_prize_trend_optimizer__0fc72409150e__disjoint_repair_v1_layout": "eaa1341253b7",
+        "legacy_biglotto__hpsb_optimizer__cf5cd7d971e8__source_order_v1": "335baed26aa9",
+        "legacy_biglotto__negative_selection_biglotto__98f860c52cc2__warmup_successor_v1_layout": "591565e5aba7",
+        "legacy_biglotto__predict_5me_115000004__8a1c06ce1bdd_layout": "71ab6cac7166",
+        "legacy_biglotto__predict_biglotto_115000007_2bets__3dc7842c0511__source_order_v1": "4d9d1b2e10f6",
+        "legacy_biglotto__predict_biglotto_7bets__778d3a46678e__source_order_v1": "d47b4458fcb0",
+        "legacy_biglotto__predict_biglotto_radical__1f1c6e060b19__source_order_v1": "05fbb5d1c220",
+        "legacy_biglotto__research_variant_history__149648f9fffc__source_order_v1": "76cd8fc12dbf",
+        "legacy_biglotto__research_variant_history__149648f9fffc_layout": "6ac88ca51580",
+        "legacy_biglotto__test_4bet_dcb__3c7e3e661ad8__source_order_v1": "9f6767df8604",
+        "legacy_biglotto__test_asm__d39a233a4c75__source_order_v1": "ef27a959afe7",
+        "legacy_biglotto__test_cag__7ca5343dfedd__source_order_v1": "06691e963c9b",
+        "legacy_biglotto__test_cluster_cover__5b43959e7c55__source_order_v1": "315c1cc1916d",
+        "legacy_biglotto__test_dcb__c3299c25ca59__source_order_v1": "3d16a80a4dad",
+        "legacy_biglotto__test_dm_dms_biglotto__bad71858012d__source_order_v1": "187d0bb60a5c",
+        "legacy_biglotto__test_dms__b63442289bd5__source_order_v1": "bba976c1fadf",
+        "legacy_biglotto__test_dms_biglotto__10e39919c3a1__source_order_v1": "07ef3188bea8",
+        "legacy_biglotto__test_ecp__c9d5ac6decdd__source_order_v1": "dae0aa342b6c",
+        "legacy_biglotto__test_pce__9c0cf22b4217__disjoint_repair_v1__source_order_v1": "0d62b1152b1d",
+        "legacy_biglotto__test_pce__9c0cf22b4217__source_order_v1": "8b74b19af681",
+        "legacy_biglotto__test_zdp__e80cc7e95453__source_order_v1": "3041b8f631a3",
+        "legacy_biglotto__verify_gemini_2bet_claim__d5ca233aa776__source_order_v1": "63699e2367af",
+        "legacy_biglotto__verify_gemini_3bet_claim__05734b9e2afe__source_order_v1": "4ba42ef9a085",
+    },
+    "P638": {
+        "cold_complement_2bet_layout": "6cdc536788fe",
+        "fourier_rhythm_3bet__source_fft_v1_layout": "fbc21fa254ad",
+        "power_apriori_ext_4bet__warmup_successor_v1_layout": "f7b3e96ae112",
+        "power_biglotto_backtest_10bet_layout": "a0402cddf6eb",
+        "power_biglotto_core_satellite_12bet_layout": "c3be1805328e",
+        "power_biglotto_elite_7bet_layout": "7172cf058932",
+        "power_biglotto_five_me_5bet_layout": "7e37e9b626d3",
+    },
+    "T539": {
+        "acb_markov_midfreq_3bet_layout": "bf74d8c52bba",
+        "daily539_f4cold_5bet_layout": "63fb0ca9e0b2",
+        "midfreq_acb_2bet_layout": "d46b602d79e9",
+        "t539_biglotto_auto_optimizer_alpha_25bet_layout": "41adda0745d2",
+        "t539_biglotto_backtest_10bet_layout": "8a38e62c6889",
+        "t539_biglotto_core_satellite_12bet_layout": "0c62d5cf70af",
+        "t539_biglotto_elite_7bet_layout": "9be80f409fd4",
+        "t539_biglotto_tme_optimizer_4bet_layout": "e07e7059fcb9",
+        "t539_biglotto_variant_history_11bet_layout": "3ca4879a5b36",
+    },
+}
+
+
+def digest(results: list[tuple[int, ...] | str]) -> str:
+    text = "|".join(r if isinstance(r, str) else ",".join(map(str, sorted(r))) for r in results)
+    return sha256(text.encode()).hexdigest()[:12]
+
+
+def points(name: str) -> tuple[int, ...]:
+    """只算這幾期。_eh 開頭的幾個很慢，只算最早的一期；完整核對在 test_strategies_real.py。"""
+    return (40,) if "_eh" in name else (40, 330)
+
+
+def module(category: str, name: str) -> str:
+    """策略的演算法在哪個檔案。"""
+    method = ENTRIES[category][name]
+    where = getattr(method, "path", None) or getattr(method, "module", "fixed")
+    return where.partition(":")[0]
+
+
+MODULES: dict[tuple[str, str], list[str]] = defaultdict(list)
+for _category, _entries in ENTRIES.items():
+    for _name in _entries:
+        MODULES[_category, module(_category, _name)].append(_name)
+
+
+@pytest.fixture(scope="session")
+def history() -> dict[str, tuple[Draw, ...]]:
+    return {category: draws(category, 331) for category in SHAPES}
+
+
+@pytest.mark.parametrize(("category", "path"), MODULES, ids=lambda value: value)
+def test_results_equal_the_old_system(
+    history: dict[str, tuple[Draw, ...]], category: str, path: str
+) -> None:
+    rows = history[category]
+    results = [
+        outcome(find(category, name), rows, at)
+        for name in sorted(MODULES[category, path])
+        for at in points(name)
+    ]
+    assert digest(results) == EXPECTED[category][path]
+
+
+@pytest.mark.parametrize(("category", "name"), [(c, n) for c, v in VARIANTS.items() for n in v])
+def test_variants_equal_the_old_system(
+    history: dict[str, tuple[Draw, ...]], category: str, name: str
+) -> None:
+    rows = history[category]
+    results = [outcome(find(category, name), rows, at) for at in points(name)]
+    assert digest(results) == VARIANTS[category][name]
+
+
+@pytest.mark.parametrize("category", SHAPES)
+def test_best_layouts_are_legal(category: str) -> None:
+    shape = SHAPES[category]
+    for count, groups in best_layouts(category).items():
+        packed = [pack(category, group[: shape.size], *group[shape.size :]) for group in groups]
+        assert len(set(packed)) == count
+        assert all(is_valid(category, group) for group in packed)
+
+
+@pytest.mark.parametrize("category", ["B649", "T539"])
+@pytest.mark.parametrize("count", [2, 3, 5])
+def test_layout_version_has_the_best_known_expectation(category: str, count: int) -> None:
+    """換排法只重新編號，所以精確期望值一定等於已知最好的排法。"""
+    rng = random.Random(count)
+    shape = SHAPES[category]
+    groups = [tuple(rng.sample(range(1, shape.pool + 1), shape.size)) for _ in range(count)]
+    rule = {"B649": "B649-2", "T539": "T539-1"}[category]
+
+    def ways(chosen: Iterable[Numbers]) -> int:
+        return exact_ways(rule, [pack(category, group) for group in chosen])
+
+    arranged = on_best_layout(category, groups)
+    assert ways(arranged) == ways(best_layouts(category)[count]) >= ways(groups)
+    assert improved(category, groups) in (arranged, tuple(groups))
+
+
+def test_layout_version_keeps_the_favourite_numbers() -> None:
+    """用得最多的號碼要放到排法裡用得最多的位置。"""
+    groups = [(1, 2, 3, 4, 5), (1, 2, 6, 7, 8), (1, 9, 10, 11, 12)]
+    after = Counter(number for group in on_best_layout("T539", groups) for number in group)
+    assert after[1] == max(after.values())
+
+
+def test_equal_layout_is_left_alone() -> None:
+    best = best_layouts("T539")[3]
+    renamed = tuple(tuple(sorted(40 - number for number in group)) for group in best)
+    assert improved("T539", renamed) == renamed
+
+
+def test_unknown_names_and_missing_layouts_are_errors() -> None:
+    with pytest.raises(KeyError):
+        find("B649", "沒有這個策略")
+    with pytest.raises(ValueError, match="沒有 30 組"):
+        on_best_layout("P638", [(1, 2, 3, 4, 5, 6, 1)] * 30)
+
+
+def test_only_earlier_periods_are_accepted(history: dict[str, tuple[Draw, ...]]) -> None:
+    rows = history["T539"]
+    strategy = find("T539", next(iter(ENTRIES["T539"])))
+    with pytest.raises(ValueError, match="早於目標期"):
+        strategy.pick(rows[:101], Target(rows[100].draw, rows[100].date))
+
+
+def test_too_few_periods_is_warm_up(history: dict[str, tuple[Draw, ...]]) -> None:
+    for category, entries in ENTRIES.items():
+        for name in entries:
+            strategy = find(category, name)
+            if strategy.min_history:
+                rows = history[category][: strategy.min_history - 1]
+                with pytest.raises(InsufficientHistory):
+                    strategy.pick(rows, Target("999000001", "2099-01-01"))
+
+
+def test_module_layout_matches_the_categories() -> None:
+    """各類別只能用自己的資料夾與 shared，看檔名就知道誰會受影響。"""
+    allowed = {"B649": {"b649", "fixed"}, "P638": {"p638", "shared", "fixed"}}
+    allowed["T539"] = {"t539", "shared", "fixed"}
+    for category, path in MODULES:
+        assert path.partition(".")[0] in allowed[category]
