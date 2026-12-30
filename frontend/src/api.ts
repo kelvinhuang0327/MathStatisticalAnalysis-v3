@@ -96,6 +96,15 @@ export interface NextPage {
   proposals: Proposed[]
 }
 
+export interface Backfill {
+  running: boolean
+  stopping: boolean
+  done: number
+  total: number | null
+  problems: string[]
+  error: string | null
+}
+
 export interface SystemStatus {
   version: string
   free_bytes: number
@@ -108,18 +117,20 @@ export interface SystemStatus {
     last_date: string | null
     strategies: number
     scored: number
+    missing: number
   }[]
   work: { title: string; running: boolean }[]
+  backfill: Backfill
 }
 
 const OFFLINE = '無法連線到本機服務。請確認執行 ./msa run 的視窗還開著。'
 
-export async function read<T>(path: string, signal?: AbortSignal): Promise<T> {
+export async function read<T>(path: string, options: RequestInit = {}): Promise<T> {
   let response: Response
   try {
-    response = await fetch(path, signal ? { signal } : {})
+    response = await fetch(path, options)
   } catch (error) {
-    if (signal?.aborted) throw error
+    if (options.signal?.aborted) throw error
     throw new Error(OFFLINE)
   }
   if (response.ok) return (await response.json()) as T
@@ -127,6 +138,11 @@ export async function read<T>(path: string, signal?: AbortSignal): Promise<T> {
   throw new Error(
     typeof body?.detail === 'string' ? body.detail : `讀取失敗（代碼 ${response.status}）`,
   )
+}
+
+/** 開始或停止本機的工作。少了這個標頭，本機服務會拒絕。 */
+export function send<T>(method: 'POST' | 'DELETE', path: string): Promise<T> {
+  return read<T>(path, { method, headers: { 'X-MSA': '1' } })
 }
 
 /** 路徑改變就重新讀取。讀取期間保留前一份內容；較慢的舊請求不會蓋掉新的結果。 */
@@ -145,7 +161,7 @@ export function useRequest<T>(path: () => string | null) {
     loading.value = true
     problem.value = null
     try {
-      const found = await read<T>(target, request.signal)
+      const found = await read<T>(target, { signal: request.signal })
       if (request.signal.aborted) return
       data.value = found
     } catch (error) {

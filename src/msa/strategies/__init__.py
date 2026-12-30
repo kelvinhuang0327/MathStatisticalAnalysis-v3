@@ -3,16 +3,20 @@
 用法是 find(類別, 名稱).pick(更早的期次, 目標期)。演算法在 b649、p638、t539 與 shared 裡。
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 
 from msa.groups import SHAPES, pack
-from msa.strategies.base import Draw, InsufficientHistory, Target
+from msa.strategies.base import Draw, InsufficientHistory, Numbers, Target
 from msa.strategies.catalog import ENTRIES, KEEP_IF_EQUAL, NEWEST_FIRST
 from msa.strategies.methods import Layout, Method, SourceOrder
 
 LAYOUT = "_layout"
 SOURCE_ORDER = "__source_order_v1"
+
+_BROKEN = (MemoryError, ImportError, OSError)
+"""電腦或程式本身的問題，不是策略的結果。直接停下來，不能當成策略失敗。"""
 
 
 @dataclass(frozen=True)
@@ -33,15 +37,54 @@ class Strategy:
 
     def pick(self, history: tuple[Draw, ...], target: Target) -> tuple[int, ...]:
         """目標期的各組，存法見 msa.groups。history 由舊到新，只能有比目標期更早的期次。"""
-        if history and int(history[-1].draw) >= int(target.draw):
-            raise ValueError("期次必須全部早於目標期")
-        if len(history) < self.min_history:
-            raise InsufficientHistory(f"需要 {self.min_history} 期，只有 {len(history)} 期")
-        size = SHAPES[self.category].size
-        return tuple(
-            pack(self.category, group[:size], *group[size:])
-            for group in self.method.pick(self.category, history, target)
-        )
+        (picked,) = pick_all([self], history, target)
+        if isinstance(picked, Exception):
+            raise picked
+        return picked
+
+
+def pick_all(
+    strategies: Sequence[Strategy], history: tuple[Draw, ...], target: Target
+) -> list[tuple[int, ...] | Exception]:
+    """一次算同一期的好幾個策略（同一類別）。結構版直接重排母策略的組合，母策略只算一次。
+
+    不能產生組合時，那一項就是原因。
+    """
+    if history and int(history[-1].draw) >= int(target.draw):
+        raise ValueError("期次必須全部早於目標期")
+    known: dict[Method, tuple[Numbers, ...] | Exception] = {}
+
+    def run(category: str, method: Method) -> tuple[Numbers, ...]:
+        if method not in known:
+            try:
+                if len(history) < method.min_history:
+                    raise InsufficientHistory(
+                        f"需要 {method.min_history} 期，只有 {len(history)} 期"
+                    )
+                if isinstance(method, Layout):
+                    known[method] = method.arrange(category, run(category, method.parent))
+                else:
+                    known[method] = method.pick(category, history, target)
+            except _BROKEN:
+                raise
+            except Exception as error:
+                known[method] = error
+        found = known[method]
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def packed(strategy: Strategy) -> tuple[int, ...] | Exception:
+        size = SHAPES[strategy.category].size
+        try:
+            groups = run(strategy.category, strategy.method)
+            return tuple(pack(strategy.category, g[:size], *g[size:]) for g in groups)
+        except _BROKEN:
+            raise
+        except Exception as error:
+            return error
+
+    return [packed(strategy) for strategy in strategies]
 
 
 @cache

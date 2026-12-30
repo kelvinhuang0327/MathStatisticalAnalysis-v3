@@ -3,7 +3,6 @@
 groups 是最多幾組，min_history 是至少要有幾期；pick 產生目標期的組合。
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from hashlib import sha256
@@ -195,9 +194,11 @@ class Layout:
         return self.parent.min_history
 
     def pick(self, category: str, history: History, target: Target) -> tuple[Numbers, ...]:
-        groups = self.parent.pick(category, history, target)
-        arrange: Callable[..., tuple[Numbers, ...]] = improved if self.keep else on_best_layout
-        return arrange(category, groups)
+        return self.arrange(category, self.parent.pick(category, history, target))
+
+    def arrange(self, category: str, groups: tuple[Numbers, ...]) -> tuple[Numbers, ...]:
+        """重新排列母策略的組合。"""
+        return improved(category, groups) if self.keep else on_best_layout(category, groups)
 
 
 @dataclass(frozen=True)

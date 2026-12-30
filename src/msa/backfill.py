@@ -1,0 +1,356 @@
+"""補算：只算缺少的期數。多個程序計算，只由一個程序寫入正式資料庫。
+
+隨時可以中斷。寫進去的每一批都是完整的，重新執行只會算還缺的。
+保留期與空窗期不算；排在切換後的期次，策略可以看到更早的全部期次。
+"""
+
+import os
+import shutil
+import signal
+import threading
+from collections import defaultdict
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
+from multiprocessing import get_context
+from multiprocessing.synchronize import Event
+from pathlib import Path
+from typing import NamedTuple
+
+from msa import CATEGORIES, places
+from msa.groups import unpack
+from msa.periods import SEALED
+from msa.scoring import KnownShapes, score_periods
+from msa.store import Result, Score, State, Store, StoreError, decode
+from msa.strategies import LAYOUT, SOURCE_ORDER, Strategy, find, pick_all
+from msa.strategies.base import Draw, InsufficientHistory, NoGroups, Target
+
+WORKERS = 4
+PERIODS_PER_PIECE = 50
+PIECES_PER_WORKER = 40  # 策略會記住算過的東西，換新的程序才會釋放記憶體
+NEEDED_BYTES = 1_000_000_000
+
+_SEALED = ",".join(f"'{phase}'" for phase in sorted(SEALED))
+
+
+class BackfillError(Exception):
+    """補算不能開始，訊息直接顯示給使用者。"""
+
+
+class Member(NamedTuple):
+    version: int
+    name: str
+    groups: int
+    missing: frozenset[int]
+    stored: Result | None  # 最後一筆存好的結果，用來確認程式仍然算得出一樣的組合
+
+
+class Piece(NamedTuple):
+    """一次交給一個程序的工作：同一個母策略的幾個策略，連續的幾期。"""
+
+    category: str
+    members: tuple[Member, ...]
+    periods: tuple[int, ...]
+
+
+class Computed(NamedTuple):
+    results: dict[int, list[Result]]
+    scores: dict[int, list[Score]]
+    problems: list[str]
+
+
+class Progress(NamedTuple):
+    done: int
+    total: int
+    problems: tuple[str, ...]
+
+
+def missing(store: Store, category: str) -> int:
+    """啟用中的策略還缺幾筆。"""
+    (expected,) = store.db.execute(
+        "SELECT (SELECT count(*) FROM strategy s JOIN version v ON v.strategy=s.id"
+        " WHERE v.active=1 AND s.category=?1)*(SELECT count(*) FROM period"
+        f" WHERE category=?1 AND phase NOT IN ({_SEALED}))",
+        (category,),
+    ).fetchone()
+    (stored,) = store.db.execute(
+        "SELECT count(r.period) FROM strategy s JOIN version v ON v.strategy=s.id"
+        " JOIN result r ON r.version=v.id WHERE v.active=1 AND s.category=?",
+        (category,),
+    ).fetchone()
+    return int(expected - stored)
+
+
+def _members(store: Store, category: str) -> Iterator[Member]:
+    wanted = {
+        period
+        for (period,) in store.db.execute(
+            f"SELECT period FROM period WHERE category=? AND phase NOT IN ({_SEALED})", (category,)
+        )
+    }
+    active = store.db.execute(
+        "SELECT v.id,s.name,s.groups FROM version v JOIN strategy s ON s.id=v.strategy "
+        "WHERE v.active=1 AND s.category=? ORDER BY s.name",
+        (category,),
+    ).fetchall()
+    for version, name, groups in active:
+        have = store.db.execute("SELECT period FROM result WHERE version=?", (version,))
+        absent = wanted - {period for (period,) in have}
+        if not absent:
+            continue
+        last = store.db.execute(
+            "SELECT period,state,groups FROM result WHERE version=? AND state<>? "
+            "ORDER BY period DESC LIMIT 1",
+            (version, State.WARMUP),
+        ).fetchone()
+        stored = None
+        if last:
+            period, state, blob = last
+            kept = tuple(decode([blob], groups)[0].tolist()) if blob else ()
+            stored = (period, State(state), kept)
+        yield Member(version, name, groups, frozenset(absent), stored)
+
+
+def plan(store: Store, category: str) -> tuple[list[Piece], list[str]]:
+    """要算的工作，以及沒有程式可以算的策略。同一個母策略的放在一起，母策略就只算一次。"""
+    families: dict[str, list[Member]] = defaultdict(list)
+    problems = []
+    for member in _members(store, category):
+        try:
+            find(category, member.name)
+        except KeyError:
+            problems.append(f"{category} {member.name}：還沒有這個策略的程式")
+            continue
+        families[member.name.removesuffix(LAYOUT).removesuffix(SOURCE_ORDER)].append(member)
+    pieces = []
+    for members in families.values():
+        periods = sorted(frozenset().union(*(member.missing for member in members)))
+        for start in range(0, len(periods), PERIODS_PER_PIECE):
+            chosen = tuple(periods[start : start + PERIODS_PER_PIECE])
+            taking = tuple(m for m in members if not m.missing.isdisjoint(chosen))
+            pieces.append(
+                Piece(
+                    category,
+                    tuple(m._replace(missing=m.missing.intersection(chosen)) for m in taking),
+                    chosen,
+                )
+            )
+    return pieces, problems
+
+
+class History:
+    """一個類別的全部期次。每一期只交出比它更早的。"""
+
+    def __init__(self, store: Store, category: str) -> None:
+        rows = store.db.execute(
+            "SELECT period,date,rule,outcome FROM period WHERE category=? ORDER BY period",
+            (category,),
+        ).fetchall()
+        self.draws = tuple(Draw(str(p), day, *unpack(outcome)) for p, day, _, outcome in rows)
+        self.place = {row[0]: index for index, row in enumerate(rows)}
+        self.outcomes = {period: (rule, outcome) for period, _, rule, outcome in rows}
+
+    def before(self, period: int) -> tuple[tuple[Draw, ...], Target]:
+        index = self.place[period]
+        return self.draws[:index], Target(self.draws[index].draw, self.draws[index].date)
+
+
+def judge(groups: int, picked: tuple[int, ...] | Exception) -> tuple[State, tuple[int, ...]]:
+    """一期的狀態與要存的組合。"""
+    match picked:
+        case InsufficientHistory():
+            return State.WARMUP, ()
+        case NoGroups():
+            return State.CLOSED, ()
+        case Exception():
+            return State.FAILED, ()
+        case _ if len(picked) != groups:
+            return State.UNEVEN, ()
+        case _:
+            return State.COMPLETE, picked
+
+
+def _results(
+    history: History, category: str, members: Sequence[Member], period: int
+) -> Iterator[tuple[Member, Result]]:
+    strategies: list[Strategy] = [find(category, member.name) for member in members]
+    for member, picked in zip(members, pick_all(strategies, *history.before(period)), strict=True):
+        yield member, (period, *judge(member.groups, picked))
+
+
+def compute(
+    history: History,
+    piece: Piece,
+    known: KnownShapes,
+    stopped: Callable[[], bool] = lambda: False,
+) -> Computed:
+    """算一份工作並計分。要求停止時，交回已經算好的部分。"""
+    problems = []
+    trusted = []
+    for member in piece.members:
+        if stopped():
+            break
+        if member.stored:
+            ((_, again),) = _results(history, piece.category, [member], member.stored[0])
+            if again != member.stored:
+                problems.append(f"{piece.category} {member.name}：重算的結果和存好的不同，沒有補算")
+                continue
+        trusted.append(member)
+    results: dict[int, list[Result]] = defaultdict(list)
+    for period in piece.periods:
+        if stopped():
+            break
+        members = [member for member in trusted if period in member.missing]
+        for member, result in _results(history, piece.category, members, period):
+            results[member.version].append(result)
+    scores = {}
+    for version, rows in results.items():
+        played = [(period, groups) for period, state, groups in rows if state is State.COMPLETE]
+        scores[version] = score_periods(history.outcomes, played, known) if played else []
+    return Computed(dict(results), scores, problems)
+
+
+_worker_store: Store
+_worker_stop: Event
+_worker_known: KnownShapes
+_worker_histories: dict[str, History]
+
+
+def _start_worker(database: Path, stop: Event) -> None:
+    global _worker_store, _worker_stop, _worker_known, _worker_histories
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # 按 Ctrl+C 時立刻結束，不印錯誤
+    os.nice(10)  # 補算時電腦仍可以正常使用
+    _worker_store = Store(database, read_only=True)
+    _worker_stop, _worker_known, _worker_histories = stop, {}, {}
+
+
+def _compute_in_worker(piece: Piece) -> Computed:
+    if piece.category not in _worker_histories:
+        _worker_histories[piece.category] = History(_worker_store, piece.category)
+    history = _worker_histories[piece.category]
+    return compute(history, piece, _worker_known, _worker_stop.is_set)
+
+
+def _write(store: Store, computed: Computed) -> int:
+    with store.writing():
+        for version, results in computed.results.items():
+            store.add_results(version, results)
+            store.add_scores(version, computed.scores[version])
+    return sum(map(len, computed.results.values()))
+
+
+def backfill(
+    categories: Sequence[str],
+    report: Callable[[Progress], None],
+    stop: threading.Event | None = None,
+) -> Progress:
+    """補算全部缺少的期數，寫入正式資料庫。stop 被設定時，寫完手上的部分就結束。"""
+    if not places.DATABASE.is_file():
+        raise BackfillError("還沒有資料。先轉入舊系統的結果。")
+    if shutil.disk_usage(places.DATABASE.parent).free < NEEDED_BYTES:
+        raise BackfillError(f"可用空間不足 {NEEDED_BYTES / 1e9:.0f} GB，先騰出空間再補算。")
+    stop = stop or threading.Event()
+    with places.working("backfill"):
+        store = Store(places.DATABASE)
+        try:
+            return _run(store, categories, report, stop)
+        finally:
+            store.close()
+
+
+def _run(
+    store: Store,
+    categories: Sequence[str],
+    report: Callable[[Progress], None],
+    stop: threading.Event,
+) -> Progress:
+    pieces: list[Piece] = []
+    problems: list[str] = []
+    for category in categories:
+        found, unknown = plan(store, category)
+        pieces += found
+        problems += unknown
+    done, total = 0, sum(len(member.missing) for piece in pieces for member in piece.members)
+    progress = Progress(done, total, tuple(problems))
+    report(progress)
+    if not pieces:
+        return progress
+    context = get_context("spawn")
+    stopping = context.Event()
+    with ProcessPoolExecutor(
+        WORKERS, context, _start_worker, (places.DATABASE, stopping),
+        max_tasks_per_child=PIECES_PER_WORKER,
+    ) as pool:  # fmt: skip
+        try:
+            running: set[Future[Computed]] = set()
+            waiting = iter(pieces)
+            while True:
+                while len(running) < WORKERS * 2 and not stop.is_set():
+                    if (piece := next(waiting, None)) is None:
+                        break
+                    running.add(pool.submit(_compute_in_worker, piece))
+                if not running:
+                    return progress
+                finished, running = wait(running, timeout=1, return_when=FIRST_COMPLETED)
+                if stop.is_set():
+                    stopping.set()
+                for future in finished:
+                    computed = future.result()
+                    done += _write(store, computed)
+                    problems += [each for each in computed.problems if each not in problems]
+                    progress = Progress(done, total, tuple(problems))
+                    report(progress)
+        except BrokenProcessPool:
+            raise BackfillError("計算程序中途結束。已經寫入的都保留，重新執行會接續。") from None
+        except BaseException:
+            stopping.set()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+
+
+class Runner:
+    """在網頁服務裡補算，同時只跑一份。"""
+
+    def __init__(self) -> None:
+        self.progress: Progress | None = None
+        self.error: str | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def stopping(self) -> bool:
+        return self.running and self._stop.is_set()
+
+    def start(self) -> None:
+        if self.running:
+            raise BackfillError("已經在補算。")
+        self.progress, self.error = None, None
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._work, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """寫完手上的部分就結束。"""
+        self._stop.set()
+
+    def close(self) -> None:
+        """網頁服務結束時呼叫，等手上的部分寫完。"""
+        self.stop()
+        if self._thread:
+            self._thread.join()
+
+    def _work(self) -> None:
+        def keep(progress: Progress) -> None:
+            self.progress = progress
+
+        try:
+            backfill(CATEGORIES, keep, self._stop)
+        except (BackfillError, places.PlaceError, StoreError) as error:
+            self.error = str(error)
+        except Exception as error:
+            self.error = f"補算意外停止：{type(error).__name__}：{error}"
+            raise

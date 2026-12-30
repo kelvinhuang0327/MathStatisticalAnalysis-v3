@@ -34,14 +34,15 @@ const NEXT: NextPage = {
 }
 const STATUS: SystemStatus = {
   version: '0.1.0',
-  free_bytes: 3.2e9,
+  free_bytes: 1.2e9,
   database_bytes: 111e6,
   database_changed_at: '2026-12-30T15:11:00Z',
   categories: [
-    { category: 'B649', periods: 2093, last: 115000011, last_date: '2026-02-06', strategies: 409, scored: 492555 },
-    { category: 'P638', periods: 0, last: null, last_date: null, strategies: 0, scored: 0 },
+    { category: 'B649', periods: 2093, last: 115000011, last_date: '2026-02-06', strategies: 409, scored: 492555, missing: 351353 },
+    { category: 'P638', periods: 0, last: null, last_date: null, strategies: 0, scored: 0, missing: 0 },
   ],
   work: [{ title: '把舊正式庫轉進新資料庫', running: false }],
+  backfill: { running: false, stopping: false, done: 0, total: null, problems: [], error: null },
 }
 
 let answers: Record<string, unknown>
@@ -98,11 +99,58 @@ test('系統狀態列出資料、空間與中斷的工作，並提醒資料過�
   const text = app.text()
   expect(text).toContain('115000011')
   expect(text).toContain('還沒有資料')
-  expect(text).toContain('低於 5.0 GB')
+  expect(text).toContain('空間偏少')
   expect(text).toContain('111 MB')
   expect(text).toContain('已中斷，重新執行會接續')
   expect(app.get('.notice').text()).toContain('B649')
   expect(app.get('.notice').text()).not.toContain('P638')
+})
+
+test('補算可以開始、看進度與停止', async () => {
+  vi.useFakeTimers()
+  const sent: string[] = []
+  vi.stubGlobal('fetch', async (path: string, options: RequestInit = {}) => {
+    if (options.method) {
+      sent.push(`${options.method} ${path} ${JSON.stringify(options.headers)}`)
+      const running = options.method === 'POST'
+      answers['/api/status'] = {
+        ...STATUS,
+        backfill: { ...STATUS.backfill, running, done: 1200, total: 351353 },
+      }
+    }
+    return { ok: true, json: async () => answers[path] }
+  })
+  await start('#/status')
+  expect(app.text()).toContain('還有 351,353 筆沒有計算')
+  const press = async (name: string) => {
+    await app.findAll('button').find((button) => button.text() === name)!.trigger('click')
+    await flushPromises()
+  }
+  await press('補算')
+  expect(app.text()).toContain('已完成 1,200 /')
+  answers['/api/status'] = {
+    ...STATUS,
+    backfill: { ...STATUS.backfill, running: true, done: 5000, total: 351353 },
+  }
+  await vi.advanceTimersByTimeAsync(2100)
+  expect(app.text()).toContain('已完成 5,000 /')
+  await press('停止')
+  expect(app.text()).not.toContain('已完成')
+  expect(sent).toEqual([
+    'POST /api/backfill {"X-MSA":"1"}',
+    'DELETE /api/backfill {"X-MSA":"1"}',
+  ])
+  vi.useRealTimers()
+})
+
+test('沒有補算的策略會列出原因', async () => {
+  answers['/api/status'] = {
+    ...STATUS,
+    backfill: { ...STATUS.backfill, done: 5, total: 9, problems: ['B649 x：重算的結果和存好的不同，沒有補算'] },
+  }
+  await start('#/status')
+  expect(app.text()).toContain('有 1 個策略沒有補算')
+  expect(app.text()).toContain('重算的結果和存好的不同')
 })
 
 test('數字格式', () => {
