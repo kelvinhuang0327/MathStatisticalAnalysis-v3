@@ -8,7 +8,25 @@ the full design lineage; this successor does not claim a predictive advantage.
 
 from __future__ import annotations
 
-from msa.strategies.base import BetAdapter, Draw, LotteryType
+from datetime import date
+
+from msa.strategies.b649.source_wave31 import (
+    RADICAL_PREDICT_METHOD_ID,
+    LegacyHistoryDraw,
+    LegacySourceNativeWave31Request,
+    generate_legacy_source_native_wave31_portfolio,
+)
+from msa.strategies.base import (
+    BetAdapter,
+    Draw,
+    LotteryType,
+    Numbers,
+    RejectPrediction,
+    Target,
+    checked,
+)
+
+RECORDED_DESIGN_DATE = date(2026, 2, 24)
 
 
 class BigLottoRecordedRadicalSuccessor(BetAdapter):
@@ -17,5 +35,23 @@ class BigLottoRecordedRadicalSuccessor(BetAdapter):
     native_ticket_count = 1
     supported_lottery_types = (LotteryType.BIG_LOTTO,)
 
-    def _predict(self, history: tuple[Draw, ...], lottery_type: LotteryType) -> tuple[int, ...]:
-        raise NotImplementedError
+    def pick(
+        self, history: tuple[Draw, ...], target: Target, lottery_type: LotteryType
+    ) -> tuple[Numbers, ...]:
+        if date.fromisoformat(target.date) <= RECORDED_DESIGN_DATE:
+            raise RejectPrediction("target precedes recorded design availability")
+        return (
+            checked(self._ticket(self.rows(history), target.draw), self.strategy_id, lottery_type),
+        )
+
+    def _predict(self, history: tuple[Draw, ...], lottery_type: LotteryType) -> Numbers:
+        return self._ticket(history, "0")
+
+    @staticmethod
+    def _ticket(history: tuple[Draw, ...], target_number: str) -> Numbers:
+        request = LegacySourceNativeWave31Request(
+            legacy_method_id=RADICAL_PREDICT_METHOD_ID,
+            target_draw_number=target_number,
+            history=tuple(LegacyHistoryDraw(row.draw, row.numbers) for row in history),
+        )
+        return generate_legacy_source_native_wave31_portfolio(request).tickets[0]

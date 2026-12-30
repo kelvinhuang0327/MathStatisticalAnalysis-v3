@@ -1,6 +1,5 @@
 """單一策略的詳情：累積走勢、各段期數的狀態、相關策略、逐期紀錄。成績的算法都在 msa.ranking。"""
 
-from collections import Counter
 from fractions import Fraction
 from itertools import accumulate
 from typing import NamedTuple
@@ -62,6 +61,7 @@ class Record(NamedTuple):
     state: State
     success: bool | None
     groups: tuple[Group, ...]
+    recomputed: bool  # 事後重算：實際結果出來之後才算的。挑選期全部都是，不另外標
 
 
 _ACTIVE = (
@@ -102,23 +102,39 @@ def curve(store: Store, strategy: Strategy) -> list[Point]:
 
 def segments(store: Store, strategy: Strategy) -> list[Segment]:
     bounds = BOUNDARIES[strategy.category]
-    states = Counter(
-        dict(
-            store.db.execute(
-                "SELECT r.state,count(*) FROM result r JOIN period p "
-                "ON p.category=? AND p.period=r.period WHERE r.version=? AND p.phase=? "
-                "GROUP BY r.state",
-                (strategy.category, strategy.version, Phase.SELECTION),
-            ).fetchall()
-        )
-    )
-    counts = "、".join(f"{state} {states[state]:,} 期" for state in State if states[state])
+    after = _states(store, strategy, Phase.AFTER)
+    recent = "還沒有結果"
+    if after:
+        (reached,) = store.db.execute(
+            "SELECT coalesce(sum(c.success),0) FROM score c JOIN period p "
+            "ON p.category=? AND p.period=c.period WHERE c.version=? AND p.phase=?",
+            (strategy.category, strategy.version, Phase.AFTER),
+        ).fetchone()
+        recent = f"事後重算：{_counts(after)}，其中達標 {reached:,} 期。不列入排行"
+    selection = _counts(_states(store, strategy, Phase.SELECTION)) or "還沒有結果"
     return [
-        Segment(Phase.SELECTION, bounds.first, bounds.selection_end, counts or "還沒有結果"),
+        Segment(Phase.SELECTION, bounds.first, bounds.selection_end, selection),
         Segment(Phase.HOLDOUT, bounds.selection_end + 1, bounds.holdout_end, "封存中，不顯示成績"),
         Segment(Phase.GAP, bounds.holdout_end + 1, bounds.gap_end, "不計算成績"),
-        Segment(Phase.AFTER, bounds.gap_end + 1, None, "還沒有結果"),
+        Segment(Phase.AFTER, bounds.gap_end + 1, None, recent),
     ]
+
+
+def _states(store: Store, strategy: Strategy, phase: Phase) -> dict[str, int]:
+    if phase in SEALED:
+        raise DetailError(f"{phase}不讀取成績")
+    return dict(
+        store.db.execute(
+            "SELECT r.state,count(*) FROM result r JOIN period p "
+            "ON p.category=? AND p.period=r.period WHERE r.version=? AND p.phase=? "
+            "GROUP BY r.state",
+            (strategy.category, strategy.version, phase),
+        ).fetchall()
+    )
+
+
+def _counts(states: dict[str, int]) -> str:
+    return "、".join(f"{state} {states[state]:,} 期" for state in State if state in states)
 
 
 def related(store: Store, strategy: Strategy) -> list[tuple[str, Strategy]]:
@@ -145,7 +161,8 @@ def records(
     """逐期紀錄，由新到舊。保留期與空窗期不讀取。"""
     sealed = ",".join(f"'{phase}'" for phase in sorted(SEALED))
     rows = store.db.execute(
-        "SELECT p.period,p.date,p.rule,p.outcome,r.state,r.groups FROM result r JOIN period p "
+        "SELECT p.period,p.date,p.rule,p.outcome,r.state,r.groups,p.phase "
+        "FROM result r JOIN period p "
         f"ON p.category=? AND p.period=r.period WHERE r.version=? AND p.phase NOT IN ({sealed}) "
         "AND (? IS NULL OR p.period<?) ORDER BY p.period DESC LIMIT ?",
         (strategy.category, strategy.version, before, before, limit),
@@ -154,11 +171,19 @@ def records(
 
 
 def _record(
-    strategy: Strategy, period: int, date: str, rule: str, outcome: int, state: str, played: bytes
+    strategy: Strategy,
+    period: int,
+    date: str,
+    rule: str,
+    outcome: int,
+    state: str,
+    played: bytes,
+    phase: str,
 ) -> Record:
     numbers, second = unpack(outcome)
+    recomputed = phase == Phase.AFTER
     if state != State.COMPLETE:
-        return Record(period, date, numbers, second, State(state), None, ())
+        return Record(period, date, numbers, second, State(state), None, (), recomputed)
     groups = decode([played], strategy.groups)
     marks = mark(rule, groups, np.array([outcome], dtype=np.uint64))
     shown = tuple(
@@ -169,4 +194,4 @@ def _record(
         )
     )  # fmt: skip
     won = any(group.success for group in shown)
-    return Record(period, date, numbers, second, State.COMPLETE, won, shown)
+    return Record(period, date, numbers, second, State.COMPLETE, won, shown, recomputed)

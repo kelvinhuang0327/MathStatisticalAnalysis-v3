@@ -135,6 +135,7 @@ def plan(store: Store, category: str) -> tuple[list[Piece], list[str]]:
                     chosen,
                 )
             )
+    pieces.sort(key=lambda piece: -piece.periods[-1])  # 最新的期次先算
     return pieces, problems
 
 

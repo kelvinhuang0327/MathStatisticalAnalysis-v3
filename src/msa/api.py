@@ -13,17 +13,21 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from msa import CATEGORIES, __version__, details, upcoming
+from msa import CATEGORIES, __version__, details, places, upcoming
 from msa.answers import (
     BackfillStatus,
     CategoryOption,
     CategoryStatus,
+    ConflictOption,
+    ConflictStatus,
     CurvePoint,
     GroupsOption,
     Health,
+    IntakeStatus,
     Measured,
     NextPage,
     Options,
+    PeriodContent,
     PeriodRecord,
     ProposedGroups,
     RankingPage,
@@ -38,6 +42,7 @@ from msa.answers import (
 )
 from msa.backfill import BackfillError, Runner, missing
 from msa.groups import unpack
+from msa.intake import MANUAL, Conflict, Found, Intake, IntakeError, Updated, check
 from msa.naming import title
 from msa.places import DATABASE, WORK, work_states
 from msa.ranking import RankingError, Row, Window, measure, rank
@@ -120,7 +125,38 @@ def _category_status(store: Store, category: str) -> CategoryStatus:
     return CategoryStatus(
         category=category, periods=periods, last=last, last_date=day,
         strategies=strategies, scored=scored, missing=missing(store, category),
+        next_period=last + 1 if last else None,
     )  # fmt: skip
+
+
+def _conflict_status(conflict: Conflict) -> ConflictStatus:
+    contents = [(item.content, item.source) for item in conflict.options]
+    if conflict.stored:
+        contents.insert(0, (conflict.stored, "目前使用的"))
+    options = []
+    for (day, outcome), source in contents:
+        numbers, second = unpack(outcome)
+        options.append(
+            ConflictOption(
+                category=conflict.category, period=conflict.period, date=day,
+                numbers=list(numbers), second=second, source=source,
+            )
+        )  # fmt: skip
+    return ConflictStatus(
+        category=conflict.category,
+        period=conflict.period,
+        fixed=conflict.fixed,
+        options=options,
+    )
+
+
+def _intake_status(updated: Updated) -> IntakeStatus:
+    return IntakeStatus(
+        added=updated.added,
+        gaps=updated.gaps,
+        conflicts=[_conflict_status(conflict) for conflict in updated.conflicts],
+        problems=list(updated.problems),
+    )
 
 
 def _backfill_status(runner: Runner) -> BackfillStatus:
@@ -140,8 +176,10 @@ def create_app(
     database: Path = DATABASE,
     source: upcoming.Source = lambda _: None,
     runner: Runner | None = None,
+    intake: Intake | None = None,
 ) -> FastAPI:
     working = runner or Runner()
+    incoming = intake or Intake()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -318,6 +356,7 @@ def create_app(
                 for purpose, running in work_states().items()
             ],
             backfill=_backfill_status(working),
+            intake=_intake_status(incoming.latest) if incoming.latest else None,
         )
 
     @app.post("/api/backfill", status_code=202)
@@ -332,6 +371,43 @@ def create_app(
     def stop_backfill() -> BackfillStatus:
         working.stop()
         return _backfill_status(working)
+
+    def change(action: Callable[[], Updated]) -> IntakeStatus:
+        """寫入期次時先停下補算，寫完再接著補。沒有寫成時，原本在補算的也要接著補。"""
+        resume = working.running
+        working.close()
+        try:
+            updated = action()
+            resume = True
+        except (IntakeError, StoreError, places.PlaceError) as error:
+            raise HTTPException(409, str(error)) from error
+        finally:
+            if resume:
+                working.start()
+        return _intake_status(updated)
+
+    def checked(content: PeriodContent) -> Found:
+        try:
+            return check(
+                content.category, content.period, content.date, content.numbers, content.second,
+                MANUAL,
+            )  # fmt: skip
+        except IntakeError as error:
+            raise HTTPException(409, str(error)) from error
+
+    @app.post("/api/update")
+    def update() -> IntakeStatus:
+        return change(incoming.update)
+
+    @app.post("/api/periods")
+    def enter(content: PeriodContent) -> IntakeStatus:
+        item = checked(content)
+        return change(lambda: incoming.enter(item))
+
+    @app.post("/api/choices")
+    def choose(content: PeriodContent) -> IntakeStatus:
+        item = checked(content)
+        return change(lambda: incoming.choose(item.category, item.period, item.content))
 
     app.mount("/", StaticFiles(directory=dist, html=True), name="frontend")
     return app

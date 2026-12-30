@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 
 import { send, useRequest, type Backfill, type SystemStatus } from '../api'
+import PeriodIntake from '../components/PeriodIntake.vue'
 import ProblemNote from '../components/ProblemNote.vue'
 import { daysSince, moment, size } from '../format'
 
@@ -48,7 +49,7 @@ onUnmounted(() => window.clearTimeout(timer))
   <section v-else :class="{ stale: loading }" :aria-busy="loading">
     <p v-if="old.length" class="notice" role="status">
       {{ old.map((item) => item.category).join('、') }}
-      的資料超過 {{ OLD_DAYS }} 天沒有更新。每日更新還沒接上，目前只有挑選期的資料。
+      的資料超過 {{ OLD_DAYS }} 天沒有更新。請按「更新到最新」。
     </p>
 
     <h2>資料</h2>
@@ -78,6 +79,8 @@ onUnmounted(() => window.clearTimeout(timer))
         </tbody>
       </table>
     </div>
+
+    <PeriodIntake :status="data" @changed="load" />
 
     <h2>補算</h2>
     <template v-if="data.backfill.running">

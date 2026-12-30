@@ -180,6 +180,34 @@ def test_sealed_periods_stay_hidden(client: TestClient, database: Path) -> None:
     assert notes[0]["note"] == "完成 320 期"
 
 
+def test_recent_periods_are_marked_and_leave_the_ranking_alone(
+    client: TestClient, database: Path
+) -> None:
+    """切換後的結果看得到、標明事後重算，但排行、走勢與各期間的成績都不變。"""
+    code = code_of(database, "daily539_apart_1bet")
+    paths = [f"/api/ranking?category=T539&groups=1&window={window}" for window in ("50", "all")]
+    before = [client.get(path).json() for path in paths], client.get(f"/api/strategies/{code}")
+    store = Store(database)
+    outcome = pack_outcome("T539", [1, 2, 3, 4, 5])
+    first = BOUNDARIES["T539"].gap_end + 1
+    store.add_periods("T539", [(p, "2026-12-09", outcome) for p in range(END + 1, first + 2)])
+    version = find(store, code).version
+    store.add_results(version, [(first, State.COMPLETE, (WIN,)), (first + 1, State.CLOSED, ())])
+    score_version(store, version)
+    store.close()
+
+    records = client.get(f"/api/strategies/{code}/periods").json()["records"]
+    assert [(row["period"], row["recomputed"], row["success"]) for row in records[:3]] == [
+        (first + 1, True, None), (first, True, True), (END, False, records[2]["success"]),
+    ]  # fmt: skip
+    page = client.get(f"/api/strategies/{code}").json()
+    note = page["segments"].pop()["note"]
+    assert note == "事後重算：完成 1 期、不出組合 1 期，其中達標 1 期。不列入排行"
+    known = before[1].json()
+    known["segments"].pop()
+    assert ([client.get(path).json() for path in paths], page) == (before[0], known)
+
+
 def test_every_answer_uses_only_approved_wording(client: TestClient, database: Path) -> None:
     code = code_of(database, "t539_biglotto_late_1bet")
     for path in (

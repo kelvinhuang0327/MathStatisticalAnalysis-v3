@@ -12,9 +12,16 @@ from hashlib import sha256
 import pytest
 
 from msa.chance import exact_ways
-from msa.groups import SHAPES, is_valid, pack
+from msa.groups import SHAPES, is_valid, pack, unpack
 from msa.strategies import Strategy, find
-from msa.strategies.base import Draw, InsufficientHistory, NoGroups, Numbers, Target
+from msa.strategies.base import (
+    Draw,
+    InsufficientHistory,
+    NoGroups,
+    Numbers,
+    RejectPrediction,
+    Target,
+)
 from msa.strategies.catalog import ENTRIES
 from msa.strategies.layouts import best_layouts, improved, on_best_layout
 
@@ -318,6 +325,18 @@ def test_equal_layout_is_left_alone() -> None:
     best = best_layouts("T539")[3]
     renamed = tuple(tuple(sorted(40 - number for number in group)) for group in best)
     assert improved("T539", renamed) == renamed
+
+
+def test_rule_with_a_recorded_date_starts_after_it() -> None:
+    """只在記錄日期之後才出組合的策略。答案來自舊程式。"""
+    strategy = find("B649", "research_biglotto__radical_recorded_causal_successor_v1")
+    rows = draws("B649", 1750)
+    last = Target(rows[-1].draw, rows[-1].date)
+    assert last.date == "2026-02-27"
+    (group,) = strategy.pick(rows[:-1], last)
+    assert unpack(group)[0] == (26, 28, 29, 31, 32, 33)
+    with pytest.raises(RejectPrediction):
+        strategy.pick(rows[:-2], Target(rows[-2].draw, rows[-2].date))
 
 
 def test_unknown_names_and_missing_layouts_are_errors() -> None:
