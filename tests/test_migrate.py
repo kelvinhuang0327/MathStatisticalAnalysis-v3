@@ -4,6 +4,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from msa.store import SCHEMA, Store
 
 
 @pytest.fixture
-def source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """假的舊正式庫，以及一個獨立的專案資料夾。"""
     home = tmp_path / "project"
     home.mkdir()
@@ -27,7 +28,9 @@ def source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(places, "DATABASE", home / "data" / "msa.db")
     monkeypatch.setattr(baseline, "check", lambda path, full=False: None)
     monkeypatch.setattr(migrate, "NEEDED_BYTES", 0)
-    return build(tmp_path / "legacy")
+    before = signal.getsignal(signal.SIGINT)
+    yield build(tmp_path / "legacy")
+    signal.signal(signal.SIGINT, before)
 
 
 def run(source: Path) -> int:

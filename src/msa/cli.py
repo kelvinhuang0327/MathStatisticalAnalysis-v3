@@ -63,12 +63,12 @@ def run(port: int, open_browser: bool) -> int:
 
 
 def _stop_once(*_: object) -> None:
-    signal.signal(signal.SIGINT, signal.SIG_IGN)  # 收尾時再收到一次，也不會打斷
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # 直到程式結束都不再理會，收尾才不會被打斷
     raise KeyboardInterrupt
 
 
 def convert(source: Path) -> int:
-    before = signal.signal(signal.SIGINT, _stop_once)
+    signal.signal(signal.SIGINT, _stop_once)
     try:
         migrate(source)
     except (PlaceError, MigrationError, BaselineError, StoreError) as error:
@@ -77,8 +77,6 @@ def convert(source: Path) -> int:
     except KeyboardInterrupt:
         print("已停止。重新執行同一個指令會接續。", file=sys.stderr)
         return 130
-    finally:
-        signal.signal(signal.SIGINT, before)
     return 0
 
 
