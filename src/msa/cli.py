@@ -1,18 +1,23 @@
 """唯一的指令入口。新功能加在 `msa run` 裡，不另外新增工具。"""
 
 import argparse
+import signal
 import socket
 import sys
 import threading
 import time
 import webbrowser
 from collections.abc import Sequence
+from pathlib import Path
 
 import uvicorn
 
 from msa.api import create_app
 from msa.frontend import FrontendError, ensure_built
-from msa.places import ROOT
+from msa.legacy.baseline import BaselineError
+from msa.legacy.migrate import MigrationError, migrate
+from msa.places import ROOT, PlaceError
+from msa.store import StoreError
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8630
@@ -57,13 +62,36 @@ def run(port: int, open_browser: bool) -> int:
     return 0
 
 
+def _stop_once(*_: object) -> None:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # 直到程式結束都不再理會，收尾才不會被打斷
+    raise KeyboardInterrupt
+
+
+def convert(source: Path) -> int:
+    signal.signal(signal.SIGINT, _stop_once)
+    try:
+        migrate(source)
+    except (PlaceError, MigrationError, BaselineError, StoreError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("已停止。重新執行同一個指令會接續。", file=sys.stderr)
+        return 130
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="msa", description="數學統計分析")
     commands = parser.add_subparsers(dest="command", required=True)
     run_parser = commands.add_parser("run", help="啟動系統並開啟畫面")
     run_parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     run_parser.add_argument("--no-browser", action="store_true", help="不要自動開啟瀏覽器")
+    run_parser.add_argument(
+        "--convert", type=Path, metavar="舊正式庫", help="轉入舊系統的全部結果，核對通過才啟用"
+    )
     args = parser.parse_args(argv)
+    if args.convert:
+        return convert(args.convert)
     return run(args.port, not args.no_browser)
 
 

@@ -4,6 +4,7 @@
 - 最多 4 個程序讀取與計算，只由主程序寫入。
 """
 
+import signal
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -16,6 +17,7 @@ from msa.scoring import KnownShapes, score_periods
 from msa.store import Result, Score, State, Store
 
 MAX_WORKERS = 4
+MAX_WAITING = 64  # 有的策略要算好幾分鐘，先多算後面的，其他程序才不會閒著
 type Periods = Mapping[str, Mapping[int, tuple[str, int]]]
 
 
@@ -52,6 +54,7 @@ _worker: tuple[LegacyDatabase, Periods, KnownShapes]
 
 def _start_worker(path: Path, periods: Periods) -> None:
     global _worker
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # 按 Ctrl+C 時立刻結束，不印錯誤
     _worker = (LegacyDatabase(path), periods, {})
 
 
@@ -63,14 +66,17 @@ def _prepare_in_worker(key: Key) -> Prepared:
 def _prepare_all(
     path: Path, keys: Sequence[Key], periods: Periods, workers: int
 ) -> Iterator[Prepared]:
-    """依 keys 的順序交出結果。一次只多算幾個，寫入較慢時不會堆在記憶體裡。"""
-    with ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(path, periods)) as pool:
-        waiting = [pool.submit(_prepare_in_worker, key) for key in keys[: workers * 2]]
-        for key in keys[workers * 2 :]:
+    """依 keys 的順序交出結果，策略代號才會每次都相同。先算好的數量有上限，不會占滿記憶體。"""
+    pool = ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(path, periods))
+    try:
+        waiting = [pool.submit(_prepare_in_worker, key) for key in keys[:MAX_WAITING]]
+        for key in keys[MAX_WAITING:]:
             yield waiting.pop(0).result()
             waiting.append(pool.submit(_prepare_in_worker, key))
         for task in waiting:
             yield task.result()
+    finally:
+        pool.shutdown(cancel_futures=True)
 
 
 def _version_of(store: Store, key: Key) -> int | None:
