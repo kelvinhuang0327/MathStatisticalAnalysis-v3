@@ -1,0 +1,125 @@
+import { onUnmounted, ref, shallowRef, watch } from 'vue'
+
+export interface Options {
+  windows: { id: string; label: string }[]
+  categories: { category: string; groups: { groups: number; strategies: number }[] }[]
+}
+
+export interface Measured {
+  code: string
+  title: string
+  rank: number | null
+  reason: string | null
+  evaluated: number
+  missing: number
+  successes: number | null
+  rate: number | null
+  difference: number | null
+  expected: number | null
+  structure_gain: number | null
+  prediction_gain: number | null
+  same_as: string | null
+}
+
+export interface RankingPage {
+  category: string
+  groups: number
+  window: string
+  periods: number
+  first: number
+  last: number
+  baseline: number
+  margin: number
+  rows: Measured[]
+}
+
+export interface CurvePoint {
+  period: number
+  evaluated: number
+  rate: number
+  baseline: number
+}
+
+export interface StrategyPage {
+  code: string
+  title: string
+  category: string
+  groups: number
+  windows: {
+    window: string
+    label: string
+    periods: number
+    baseline: number
+    margin: number
+    ranked: number
+    result: Measured
+  }[]
+  curve: CurvePoint[]
+  segments: { phase: string; first: number; last: number | null; note: string }[]
+  related: { relation: string; groups: number; result: Measured }[]
+}
+
+export interface PeriodRecord {
+  period: number
+  date: string
+  numbers: number[]
+  second: number | null
+  state: string
+  success: boolean | null
+  groups: {
+    numbers: number[]
+    second: number | null
+    hits: number
+    second_hit: boolean
+    success: boolean
+  }[]
+}
+
+const OFFLINE = '無法連線到本機服務。請確認執行 ./msa run 的視窗還開著。'
+
+export async function read<T>(path: string, signal?: AbortSignal): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(path, signal ? { signal } : {})
+  } catch (error) {
+    if (signal?.aborted) throw error
+    throw new Error(OFFLINE)
+  }
+  if (response.ok) return (await response.json()) as T
+  const body = (await response.json().catch(() => null)) as { detail?: unknown } | null
+  throw new Error(
+    typeof body?.detail === 'string' ? body.detail : `讀取失敗（代碼 ${response.status}）`,
+  )
+}
+
+/** 路徑改變就重新讀取。讀取期間保留前一份內容；較慢的舊請求不會蓋掉新的結果。 */
+export function useRequest<T>(path: () => string | null) {
+  const data = shallowRef<T | null>(null)
+  const problem = ref<string | null>(null)
+  const loading = ref(false)
+  let current: AbortController | null = null
+
+  async function load() {
+    current?.abort()
+    const target = path()
+    if (target === null) return
+    const request = new AbortController()
+    current = request
+    loading.value = true
+    problem.value = null
+    try {
+      const found = await read<T>(target, request.signal)
+      if (request.signal.aborted) return
+      data.value = found
+    } catch (error) {
+      if (request.signal.aborted) return
+      data.value = null
+      problem.value = error instanceof Error ? error.message : String(error)
+    }
+    loading.value = false
+  }
+
+  watch(path, load, { immediate: true })
+  onUnmounted(() => current?.abort())
+  return { data, problem, loading, load }
+}

@@ -1,4 +1,196 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+
+import { useRequest, type Options, type RankingPage } from '../api'
+import ChoiceRow from '../components/ChoiceRow.vue'
+import GainValue from '../components/GainValue.vue'
+import ProblemNote from '../components/ProblemNote.vue'
+import StrategyDrawer from '../components/StrategyDrawer.vue'
+import { percent } from '../format'
+import { useQuery } from '../page'
+
+const TOP = 10
+const START = { groups: 5, window: '750' }
+
+const { values: query, set } = useQuery()
+const options = useRequest<Options>(() => '/api/options')
+
+const category = computed(() => {
+  const all = options.data.value?.categories ?? []
+  return all.find((item) => item.category === query.value.category) ?? all[0] ?? null
+})
+const groups = computed(() => {
+  const all = category.value?.groups.map((item) => item.groups) ?? []
+  const wanted = Number(query.value.groups) || START.groups
+  // 換類別後沒有同樣的組數時，改用最接近的。
+  return all.reduce<number | null>(
+    (best, item) =>
+      best === null || Math.abs(item - wanted) < Math.abs(best - wanted) ? item : best,
+    null,
+  )
+})
+const period = computed(() => {
+  const all = options.data.value?.windows.map((item) => item.id) ?? []
+  return all.find((id) => id === query.value.window) ?? START.window
+})
+const path = computed(() =>
+  category.value && groups.value !== null
+    ? `/api/ranking?category=${category.value.category}&groups=${groups.value}&window=${period.value}`
+    : null,
+)
+const ranking = useRequest<RankingPage>(() => path.value)
+
+const everything = ref(false)
+const gains = ref(false)
+watch(path, () => {
+  everything.value = false
+})
+const ranked = computed(() => ranking.data.value?.rows.filter((row) => row.rank !== null) ?? [])
+const unranked = computed(() => ranking.data.value?.rows.filter((row) => row.rank === null) ?? [])
+/** 組合完全相同的策略只佔一個名次；平常收成一列，看全部時才逐一列出。 */
+const distinct = computed(() => ranked.value.filter((row) => row.same_as === null))
+const visible = computed(() => (everything.value ? ranked.value : distinct.value.slice(0, TOP)))
+const twins = (code: string) => ranked.value.filter((row) => row.same_as === code).length
+
+const open = (code: string) => set({ strategy: code }, true)
+const close = () => set({ strategy: null })
+</script>
+
 <template>
   <h1>策略排行</h1>
-  <p class="empty">還沒有資料。舊系統的結果轉入後，排行會顯示在這裡。</p>
+  <ProblemNote v-if="options.problem.value" :message="options.problem.value" @retry="options.load" />
+  <p v-else-if="!options.data.value || !category" class="empty">讀取中…</p>
+  <template v-else>
+    <div class="choices">
+      <ChoiceRow
+        label="類別"
+        name="category"
+        :choices="
+          options.data.value.categories.map((item) => ({ id: item.category, label: item.category }))
+        "
+        :chosen="category.category"
+        @choose="(id) => set({ category: id })"
+      />
+      <ChoiceRow
+        label="組數"
+        name="groups"
+        :choices="category.groups.map((item) => ({ id: item.groups, label: String(item.groups) }))"
+        :chosen="groups ?? 0"
+        @choose="(id) => set({ groups: String(id) })"
+      />
+      <ChoiceRow
+        label="期間"
+        name="window"
+        :choices="options.data.value.windows"
+        :chosen="period"
+        @choose="(id) => set({ window: id })"
+      />
+    </div>
+
+    <ProblemNote
+      v-if="ranking.problem.value"
+      :message="ranking.problem.value"
+      @retry="ranking.load"
+    />
+    <p v-else-if="!ranking.data.value" class="empty">讀取中…</p>
+    <section v-else :class="{ stale: ranking.loading.value }" :aria-busy="ranking.loading.value">
+      <p class="facts">
+        基準 <strong>{{ percent(ranking.data.value.baseline) }}</strong
+        >，運氣造成的上下浮動約 <strong>±{{ (ranking.data.value.margin * 100).toFixed(2) }}</strong>
+        個百分點。<br />
+        <span class="soft"
+          >每個策略都用相同的 {{ ranking.data.value.periods.toLocaleString() }} 期（{{
+            ranking.data.value.first
+          }}
+          – {{ ranking.data.value.last }}）比較。</span
+        >
+      </p>
+
+      <template v-if="ranked.length">
+        <div class="scroll-x">
+          <table class="ranking">
+            <thead>
+              <tr>
+                <th scope="col" class="number">名次</th>
+                <th scope="col">策略</th>
+                <th scope="col" class="number">達標期數</th>
+                <th scope="col" class="number">達標率</th>
+                <th scope="col" class="number">差值</th>
+                <template v-if="gains">
+                  <th scope="col" class="number">結構增益</th>
+                  <th scope="col" class="number">預測增益</th>
+                </template>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in visible" :key="row.code">
+                <td class="number place">{{ row.rank }}</td>
+                <td>
+                  <button type="button" class="link" @click="open(row.code)">{{ row.title }}</button>
+                  <span class="soft code">{{ row.code }}</span>
+                  <span v-if="row.same_as" class="soft code">組合與 {{ row.same_as }} 相同</span>
+                  <span v-else-if="twins(row.code) && !everything" class="soft code"
+                    >另有 {{ twins(row.code) }} 個策略的組合相同</span
+                  >
+                </td>
+                <td class="number">{{ row.successes }}</td>
+                <td class="number">{{ percent(row.rate) }}</td>
+                <td class="number"><GainValue :value="row.difference" /></td>
+                <template v-if="gains">
+                  <td class="number"><GainValue :value="row.structure_gain" /></td>
+                  <td class="number"><GainValue :value="row.prediction_gain" /></td>
+                </template>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="actions">
+          <button
+            v-if="everything || ranked.length > visible.length"
+            type="button"
+            class="quiet"
+            @click="everything = !everything"
+          >
+            {{ everything ? `只看前 ${Math.min(TOP, distinct.length)} 個` : `顯示全部 ${ranked.length} 個` }}
+          </button>
+          <button type="button" class="quiet" :aria-pressed="gains" @click="gains = !gains">
+            {{ gains ? '隱藏增益' : '顯示結構與預測增益' }}
+          </button>
+        </p>
+      </template>
+
+      <details v-if="unranked.length" :open="!ranked.length">
+        <summary>{{ unranked.length }} 個策略沒有名次</summary>
+        <div class="scroll-x">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">策略</th>
+                <th scope="col" class="number">達標率</th>
+                <th scope="col" class="number">差值</th>
+                <th scope="col">原因</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in unranked" :key="row.code">
+                <td>
+                  <button type="button" class="link" @click="open(row.code)">{{ row.title }}</button>
+                  <span class="soft code">{{ row.code }}</span>
+                </td>
+                <td class="number">{{ percent(row.rate) }}</td>
+                <td class="number"><GainValue :value="row.difference" /></td>
+                <td class="reason">{{ row.reason }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+  </template>
+  <StrategyDrawer
+    v-if="query.strategy"
+    :code="query.strategy"
+    @close="close"
+    @open="(code) => set({ strategy: code })"
+  />
 </template>

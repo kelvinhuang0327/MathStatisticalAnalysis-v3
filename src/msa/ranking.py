@@ -7,8 +7,9 @@
 """
 
 import hashlib
+import math
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from enum import StrEnum
 from fractions import Fraction
 from typing import NamedTuple
@@ -61,7 +62,13 @@ class Ranking(NamedTuple):
     periods: tuple[int, ...]
     fingerprint: str  # 期號清單與實際結果的指紋；相同才可以互相比較
     baseline: Fraction
+    margin: float
     rows: tuple[Row, ...]
+
+
+def margin(rate: Fraction, periods: int) -> float:
+    """純粹因為運氣，達標率大約會上下浮動多少（95% 的情況）。"""
+    return 1.96 * math.sqrt(rate * (1 - rate) / periods)
 
 
 def periods_of(store: Store, category: str, window: Window) -> list[tuple[int, str, str]]:
@@ -76,13 +83,17 @@ def periods_of(store: Store, category: str, window: Window) -> list[tuple[int, s
     return rows[-size:]
 
 
+def baseline_of(rules: Iterable[str], groups: int) -> Fraction:
+    """隨機選同樣組數時的達標率。期間內規則改變時，依各規則的期數平均。"""
+    times = Counter(rules)
+    total = sum((random_chance(rule, groups) * count for rule, count in times.items()), Fraction())
+    return total / times.total()
+
+
 def rank(store: Store, category: str, groups: int, window: Window) -> Ranking:
     chosen = periods_of(store, category, window)
     numbers = tuple(period for period, _, _ in chosen)
-    rules = Counter(rule for _, rule, _ in chosen)
-    baseline = sum(
-        (random_chance(rule, groups) * times for rule, times in rules.items()), Fraction()
-    ) / len(chosen)
+    baseline = baseline_of((rule for _, rule, _ in chosen), groups)
 
     complete: list[tuple[Row, str]] = []
     unranked: list[Row] = []
@@ -105,8 +116,25 @@ def rank(store: Store, category: str, groups: int, window: Window) -> Ranking:
     fingerprint = hashlib.sha256(f"{numbers[0]}|{chosen[-1][2]}".encode())
     return Ranking(
         category, groups, window, numbers, fingerprint.hexdigest(), baseline,
+        margin(baseline, len(chosen)),
         (*ranked, *unranked),
     )  # fmt: skip
+
+
+def measure(store: Store, code: str, window: Window) -> Row:
+    """單一策略在這個期間的成績，不排名次。不同組數的策略只能這樣各自和基準比。"""
+    found = store.db.execute(
+        "SELECT s.category,s.name,s.groups,v.id FROM strategy s JOIN version v ON v.strategy=s.id "
+        "WHERE v.active=1 AND s.code=?",
+        (code,),
+    ).fetchone()
+    if not found:
+        raise RankingError(f"沒有策略 {code}")
+    category, name, groups, version = found
+    chosen = periods_of(store, category, window)
+    baseline = baseline_of((rule for _, rule, _ in chosen), groups)
+    numbers = [period for period, _, _ in chosen]
+    return _summarize(store, category, code, name, version, numbers, baseline)[0]
 
 
 def _summarize(

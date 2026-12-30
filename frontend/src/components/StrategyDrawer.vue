@@ -1,0 +1,138 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+
+import { useRequest, type StrategyPage } from '../api'
+import { percent } from '../format'
+import GainValue from './GainValue.vue'
+import PeriodRecords from './PeriodRecords.vue'
+import ProblemNote from './ProblemNote.vue'
+import TrendChart from './TrendChart.vue'
+
+const props = defineProps<{ code: string }>()
+const emit = defineEmits<{ close: []; open: [code: string] }>()
+
+const dialog = ref<HTMLDialogElement | null>(null)
+const { data, problem, load } = useRequest<StrategyPage>(() => `/api/strategies/${props.code}`)
+
+onMounted(() => dialog.value?.showModal())
+
+function span(first: number, last: number | null): string {
+  if (last === null) return `${first} 起`
+  return first === last ? String(first) : `${first} – ${last}`
+}
+
+/** 點抽屜外面的陰影時，事件的目標就是 dialog 本身。 */
+function outside(event: MouseEvent) {
+  if (event.target === dialog.value) emit('close')
+}
+</script>
+
+<template>
+  <dialog
+    ref="dialog"
+    class="drawer"
+    aria-label="策略詳情"
+    @cancel.prevent="emit('close')"
+    @click="outside"
+  >
+    <div class="inside">
+      <button type="button" class="quiet close" @click="emit('close')">關閉</button>
+      <ProblemNote v-if="problem" :message="problem" @retry="load" />
+      <p v-else-if="!data" class="empty">讀取中…</p>
+      <template v-else>
+        <h2>{{ data.title }}</h2>
+        <p class="soft">{{ data.code }} · {{ data.category }} · {{ data.groups }} 組</p>
+
+        <h3>成績</h3>
+        <div class="scroll-x">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">期間</th>
+                <th scope="col" class="number">名次</th>
+                <th scope="col" class="number">達標率</th>
+                <th scope="col" class="number">基準</th>
+                <th scope="col" class="number">差值</th>
+                <th scope="col" class="number">結構增益</th>
+                <th scope="col" class="number">預測增益</th>
+                <th scope="col" class="number">運氣範圍</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in data.windows" :key="item.window">
+                <th scope="row">{{ item.label }}</th>
+                <td v-if="item.result.rate === null" colspan="7" class="reason">
+                  {{ item.result.reason }}
+                </td>
+                <template v-else>
+                  <td class="number">
+                    {{ item.result.rank === null ? '—' : `${item.result.rank} / ${item.ranked}` }}
+                  </td>
+                  <td class="number">{{ percent(item.result.rate) }}</td>
+                  <td class="number">{{ percent(item.baseline) }}</td>
+                  <td class="number"><GainValue :value="item.result.difference" /></td>
+                  <td class="number"><GainValue :value="item.result.structure_gain" /></td>
+                  <td class="number"><GainValue :value="item.result.prediction_gain" /></td>
+                  <td class="number">±{{ (item.margin * 100).toFixed(2) }}</td>
+                </template>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="soft">
+          差值＝結構增益＋預測增益，單位是百分點。結構增益來自組合排得較分散，可以精確算出；預測增益落在運氣範圍內時，不能當成預測有效。
+        </p>
+
+        <h3>累積走勢</h3>
+        <TrendChart v-if="data.curve.length" :curve="data.curve" />
+        <p v-else class="empty">有成績的期數太少，還畫不出走勢。</p>
+
+        <template v-if="data.related.length">
+          <h3>相關策略（{{ data.windows[0]?.label }}）</h3>
+          <div class="scroll-x">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">關係</th>
+                  <th scope="col">策略</th>
+                  <th scope="col" class="number">組數</th>
+                  <th scope="col" class="number">達標率</th>
+                  <th scope="col" class="number">差值</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in data.related" :key="item.result.code">
+                  <th scope="row">{{ item.relation }}</th>
+                  <td>
+                    <button type="button" class="link" @click="emit('open', item.result.code)">
+                      {{ item.result.title }}
+                    </button>
+                  </td>
+                  <td class="number">{{ item.groups }}</td>
+                  <td class="number">{{ percent(item.result.rate) }}</td>
+                  <td class="number"><GainValue :value="item.result.difference" /></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-if="data.related.some((item) => item.groups !== data?.groups)" class="soft">
+            組數不同時，達標率不能直接比較，只看差值。
+          </p>
+        </template>
+
+        <h3>期間分段</h3>
+        <dl>
+          <template v-for="item in data.segments" :key="item.phase">
+            <dt>{{ item.phase }}</dt>
+            <dd>
+              {{ item.note }}<br /><span class="soft">{{ span(item.first, item.last) }}</span>
+            </dd>
+          </template>
+        </dl>
+
+        <h3>逐期紀錄</h3>
+        <PeriodRecords :key="data.code" :code="data.code" />
+      </template>
+    </div>
+  </dialog>
+</template>

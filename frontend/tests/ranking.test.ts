@@ -1,0 +1,195 @@
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+
+import type { Measured, Options, RankingPage, StrategyPage } from '../src/api'
+import App from '../src/App.vue'
+
+const OPTIONS: Options = {
+  windows: [
+    { id: '750', label: '近 750 期' },
+    { id: 'all', label: '全期' },
+  ],
+  categories: [
+    { category: 'B649', groups: [{ groups: 1, strategies: 1 }, { groups: 5, strategies: 14 }] },
+    { category: 'P638', groups: [{ groups: 7, strategies: 1 }] },
+  ],
+}
+
+function row(index: number, changes: Partial<Measured> = {}): Measured {
+  return {
+    code: `B-${String(index).padStart(4, '0')}`,
+    title: `method ${index}`,
+    rank: index,
+    reason: null,
+    evaluated: 750,
+    missing: 0,
+    successes: 200 - index,
+    rate: (200 - index) / 750,
+    difference: 0.02,
+    expected: 0.15,
+    structure_gain: 0.03,
+    prediction_gain: -0.01,
+    same_as: null,
+    ...changes,
+  }
+}
+
+function page(rows: Measured[]): RankingPage {
+  return {
+    category: 'B649', groups: 5, window: '750', periods: 750, first: 108000066, last: 115000011,
+    baseline: 0.1455, margin: 0.0252, rows,
+  }
+}
+
+const ROWS = [
+  ...Array.from({ length: 12 }, (_, index) => row(index + 1)),
+  row(13, { rank: 1, same_as: 'B-0001' }),
+  row(14, { rank: null, rate: null, difference: null, reason: '期數不足 740 / 750（暖機 10 期）' }),
+]
+
+const DETAIL: StrategyPage = {
+  code: 'B-0001', title: 'method 1', category: 'B649', groups: 5,
+  windows: [
+    { window: '750', label: '近 750 期', periods: 750, baseline: 0.1455, margin: 0.0252, ranked: 12, result: row(1) },
+    {
+      window: 'all', label: '全期', periods: 1943, baseline: 0.14, margin: 0.015, ranked: 3,
+      result: row(1, { rank: null, rate: null, reason: '期數不足 1,900 / 1,943' }),
+    },
+  ],
+  curve: [
+    { period: 97000046, evaluated: 50, rate: 0.12, baseline: 0.14 },
+    { period: 108000001, evaluated: 900, rate: 0.16, baseline: 0.141 },
+    { period: 115000011, evaluated: 1993, rate: 0.17, baseline: 0.142 },
+  ],
+  segments: [{ phase: '保留期', first: 115000012, last: 115000111, note: '封存中，不顯示成績' }],
+  related: [{ relation: '不同組數', groups: 7, result: row(30, { title: 'method 1 k7' }) }],
+}
+
+const RECORDS = {
+  records: [
+    {
+      period: 115000011, date: '2026-02-06', numbers: [1, 2, 3, 4, 5, 6], second: 9,
+      state: '完成', success: true,
+      groups: [{ numbers: [1, 2, 3, 40, 41, 42], second: null, hits: 3, second_hit: false, success: true }],
+    },
+    { period: 115000010, date: '2026-02-03', numbers: [1, 2, 3, 4, 5, 6], second: 9, state: '暖機', success: null, groups: [] },
+  ],
+  more: false,
+}
+
+let answers: Record<string, () => unknown>
+let asked: string[]
+let app: VueWrapper
+
+beforeEach(() => {
+  asked = []
+  answers = {
+    '/api/options': () => OPTIONS,
+    '/api/ranking': () => page(ROWS),
+    '/api/strategies/B-0001': () => DETAIL,
+    '/api/strategies/B-0001/periods': () => RECORDS,
+  }
+  vi.stubGlobal('fetch', async (path: string) => {
+    asked.push(path)
+    const answer = answers[path.split('?')[0]!]
+    if (!answer) return { ok: false, status: 404, json: async () => ({ detail: '沒有這個策略' }) }
+    return { ok: true, status: 200, json: async () => answer() }
+  })
+  // jsdom 還沒有對話框的開關。
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute('open', '')
+  }
+  localStorage.clear()
+  window.history.replaceState(null, '', '#/ranking')
+})
+afterEach(() => {
+  app.unmount()
+  vi.unstubAllGlobals()
+})
+
+async function start() {
+  app = mount(App, { attachTo: document.body })
+  await flushPromises()
+}
+const button = (text: string) => app.findAll('button').find((item) => item.text().includes(text))!
+const names = () => app.findAll('table.ranking tbody button').map((item) => item.text())
+
+test('先看到前 10 個，組合相同的收成一列，沒有名次的附原因', async () => {
+  await start()
+  expect(names()).toHaveLength(10)
+  expect(app.get('table.ranking tbody tr').text()).toContain('另有 1 個策略的組合相同')
+  expect(app.text()).toContain('1 個策略沒有名次')
+  expect(app.text()).toContain('期數不足 740 / 750（暖機 10 期）')
+  expect(app.text()).toContain('750 期（108000066 – 115000011）')
+  await button('顯示全部 13 個').trigger('click')
+  expect(names()).toHaveLength(13)
+  expect(app.text()).toContain('組合與 B-0001 相同')
+})
+
+test('換條件會重新讀取並記在網址，沒有同樣組數時改用最接近的', async () => {
+  await start()
+  expect(asked).toContain('/api/ranking?category=B649&groups=5&window=750')
+  await app.get('input[name=window][value=all]').setValue()
+  await app.get('input[name=category][value=P638]').setValue()
+  await flushPromises()
+  expect(asked[asked.length - 1]).toBe('/api/ranking?category=P638&groups=7&window=all')
+  expect(window.location.hash).toContain('category=P638')
+})
+
+test('增益欄位要按了才顯示', async () => {
+  await start()
+  expect(app.text()).not.toContain('結構增益')
+  await button('顯示結構與預測增益').trigger('click')
+  expect(app.get('table.ranking tbody tr').text()).toContain('▼−1.00')
+})
+
+test('較慢的舊請求不會蓋掉新的結果', async () => {
+  await start()
+  let release = (_: unknown) => {}
+  answers['/api/ranking'] = () => new Promise((resolve) => (release = resolve))
+  await app.get('input[name=groups][value="1"]').setValue()
+  await flushPromises()
+  answers['/api/ranking'] = () => page([row(1, { title: 'newer' })])
+  await app.get('input[name=window][value=all]').setValue()
+  await flushPromises()
+  release(page([row(1, { title: 'older' })]))
+  await flushPromises()
+  expect(names()).toEqual(['newer'])
+})
+
+test('詳情有各期間成績、走勢、分段與相關策略，按上一頁會關閉', async () => {
+  await start()
+  await app.get('table.ranking tbody button').trigger('click')
+  await flushPromises()
+  const drawer = app.get('dialog')
+  expect(drawer.text()).toContain('期數不足 1,900 / 1,943')
+  expect(drawer.text()).toContain('封存中，不顯示成績')
+  expect(drawer.text()).toContain('method 1 k7')
+  await drawer.get('.chart').trigger('keydown', { key: 'ArrowLeft' })
+  expect(drawer.get('.tip').text()).toContain('到 108000001，共 900 期')
+  expect(asked.some((path) => path.includes('/periods'))).toBe(false)
+
+  window.history.back()
+  await vi.waitFor(() => expect(app.find('dialog').exists()).toBe(false))
+})
+
+test('逐期紀錄按了才讀取，展開後標出相符的號碼', async () => {
+  window.history.replaceState(null, '', '#/ranking?strategy=B-0001')
+  await start()
+  await button('讀取逐期紀錄').trigger('click')
+  await flushPromises()
+  expect(app.text()).toContain('✓ 達標 1 組')
+  expect(app.text()).toContain('暖機')
+  await button('看 1 組').trigger('click')
+  expect(app.findAll('.ball.hit').map((item) => item.text())).toEqual(['1', '2', '3'])
+})
+
+test('沒有資料時說明原因，重新讀取後恢復', async () => {
+  delete answers['/api/options']
+  await start()
+  expect(app.get('[role=alert]').text()).toContain('沒有這個策略')
+  answers['/api/options'] = () => OPTIONS
+  await button('重新讀取').trigger('click')
+  await flushPromises()
+  expect(names()).toHaveLength(10)
+})

@@ -37,11 +37,12 @@ test('預設深色，切換後會記住', async () => {
 })
 
 test('連線失敗時說明原因，重新連線後恢復', async () => {
-  const request = vi.fn().mockRejectedValueOnce(new TypeError('offline')).mockResolvedValue(healthy)
+  const request = vi.fn().mockRejectedValue(new TypeError('offline'))
   vi.stubGlobal('fetch', request)
   const app = mount(App)
   await open('#/status')
   expect(app.get('[role=alert]').text()).toContain('無法連線')
+  request.mockResolvedValue(healthy)
   await app.get('[role=alert] button').trigger('click')
   await flushPromises()
   expect(app.find('[role=alert]').exists()).toBe(false)
