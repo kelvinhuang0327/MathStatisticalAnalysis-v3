@@ -1,19 +1,42 @@
 """本機網頁服務：API 與編譯好的畫面。這裡只讀資料庫，不計算成績。"""
 
+import shutil
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 
-from msa import CATEGORIES, __version__, details
+from msa import CATEGORIES, __version__, details, upcoming
+from msa.answers import (
+    CategoryOption,
+    CategoryStatus,
+    CurvePoint,
+    GroupsOption,
+    Health,
+    Measured,
+    NextPage,
+    Options,
+    PeriodRecord,
+    ProposedGroups,
+    RankingPage,
+    RecordsPage,
+    RelatedStrategy,
+    SegmentInfo,
+    StrategyPage,
+    SystemStatus,
+    WindowOption,
+    WindowResult,
+    WorkStatus,
+)
+from msa.groups import unpack
 from msa.naming import title
-from msa.places import DATABASE
+from msa.places import DATABASE, WORK, work_states
 from msa.ranking import RankingError, Row, Window, measure, rank
 from msa.store import Store, StoreError
 
@@ -24,126 +47,6 @@ WINDOWS = {
     "all": Window.FULL,
 }
 RECORDS_PER_PAGE = 20
-
-
-class Health(BaseModel):
-    version: str
-    categories: list[str]
-
-
-class WindowOption(BaseModel):
-    id: str
-    label: str
-
-
-class GroupsOption(BaseModel):
-    groups: int
-    strategies: int
-
-
-class CategoryOption(BaseModel):
-    category: str
-    groups: list[GroupsOption]
-
-
-class Options(BaseModel):
-    windows: list[WindowOption]
-    categories: list[CategoryOption]
-
-
-class Measured(BaseModel):
-    """達標率、基準與增益都是 0 到 1 的比例。沒有成績時是空的。"""
-
-    code: str
-    title: str
-    rank: int | None
-    reason: str | None
-    evaluated: int
-    missing: int
-    successes: int | None
-    rate: float | None
-    difference: float | None
-    expected: float | None
-    structure_gain: float | None
-    prediction_gain: float | None
-    same_as: str | None
-
-
-class RankingPage(BaseModel):
-    category: str
-    groups: int
-    window: str
-    periods: int
-    first: int
-    last: int
-    baseline: float
-    margin: float
-    fingerprint: str
-    rows: list[Measured]
-
-
-class WindowResult(BaseModel):
-    window: str
-    label: str
-    periods: int
-    baseline: float
-    margin: float
-    ranked: int  # 這張排行有幾種不同的組合有名次
-    result: Measured
-
-
-class CurvePoint(BaseModel):
-    period: int
-    evaluated: int
-    rate: float
-    baseline: float
-
-
-class SegmentInfo(BaseModel):
-    phase: str
-    first: int
-    last: int | None
-    note: str
-
-
-class RelatedStrategy(BaseModel):
-    relation: str
-    groups: int
-    result: Measured
-
-
-class StrategyPage(BaseModel):
-    code: str
-    title: str
-    category: str
-    groups: int
-    windows: list[WindowResult]
-    curve: list[CurvePoint]
-    segments: list[SegmentInfo]
-    related: list[RelatedStrategy]
-
-
-class PlayedGroup(BaseModel):
-    numbers: list[int]
-    second: int | None
-    hits: int
-    second_hit: bool
-    success: bool
-
-
-class PeriodRecord(BaseModel):
-    period: int
-    date: str
-    numbers: list[int]
-    second: int | None
-    state: str
-    success: bool | None
-    groups: list[PlayedGroup]
-
-
-class RecordsPage(BaseModel):
-    records: list[PeriodRecord]
-    more: bool
 
 
 def _measured(row: Row) -> Measured:
@@ -183,7 +86,43 @@ def _related(
     ]
 
 
-def create_app(dist: Path, database: Path = DATABASE) -> FastAPI:
+def _proposed(
+    store: Store, category: str, period: int, proposal: upcoming.Proposal
+) -> ProposedGroups:
+    expected, baseline = upcoming.chances(category, period, proposal.groups)
+    found = store.db.execute(
+        "SELECT code FROM strategy WHERE category=? AND name=? AND groups=?",
+        (category, proposal.strategy, len(proposal.groups)),
+    ).fetchone()
+    return ProposedGroups(
+        title=proposal.label or title(proposal.strategy or ""),
+        code=found[0] if found else None,
+        groups=len(proposal.groups),
+        expected=expected,
+        baseline=baseline,
+        structure_gain=expected - baseline,
+        numbers=[list(unpack(group)[0]) for group in proposal.groups],
+    )
+
+
+def _category_status(store: Store, category: str) -> CategoryStatus:
+    periods, last, day = store.db.execute(
+        "SELECT count(*),max(period),max(date) FROM period WHERE category=?", (category,)
+    ).fetchone()
+    strategies, scored = store.db.execute(
+        "SELECT count(DISTINCT v.id),count(c.period) FROM strategy s JOIN version v "
+        "ON v.strategy=s.id LEFT JOIN score c ON c.version=v.id WHERE v.active=1 AND s.category=?",
+        (category,),
+    ).fetchone()
+    return CategoryStatus(
+        category=category, periods=periods, last=last, last_date=day,
+        strategies=strategies, scored=scored,
+    )  # fmt: skip
+
+
+def create_app(
+    dist: Path, database: Path = DATABASE, source: upcoming.Source = lambda _: None
+) -> FastAPI:
     app = FastAPI(
         title="MSA",
         version=__version__,
@@ -307,6 +246,48 @@ def create_app(dist: Path, database: Path = DATABASE) -> FastAPI:
                 for row in rows[:RECORDS_PER_PAGE]
             ],
             more=len(rows) > RECORDS_PER_PAGE,
+        )
+
+    @app.get("/api/next")
+    def next_period(category: str) -> NextPage:
+        if category not in CATEGORIES:
+            raise HTTPException(404, "沒有這個類別")
+        try:
+            found = source(category)
+        except upcoming.ForecastError as error:
+            raise HTTPException(409, str(error)) from error
+        if not found:
+            return NextPage(category=category, source=None)
+        with reading() as store:
+            proposals = [
+                _proposed(store, category, found.period, proposal) for proposal in found.proposals
+            ]
+        return NextPage(
+            category=category,
+            source=found.source,
+            period=found.period,
+            scheduled_at=found.scheduled_at,
+            produced_at=found.produced_at,
+            seen_until=found.seen_until,
+            expired=found.scheduled_at <= datetime.now(UTC),
+            proposals=proposals,
+        )
+
+    @app.get("/api/status")
+    def status() -> SystemStatus:
+        with reading() as store:
+            categories = [_category_status(store, category) for category in CATEGORIES]
+        file = database.stat()
+        return SystemStatus(
+            version=__version__,
+            free_bytes=shutil.disk_usage(database.parent).free,
+            database_bytes=file.st_size,
+            database_changed_at=datetime.fromtimestamp(file.st_mtime, UTC),
+            categories=categories,
+            work=[
+                WorkStatus(title=WORK[purpose], running=running)
+                for purpose, running in work_states().items()
+            ],
         )
 
     app.mount("/", StaticFiles(directory=dist, html=True), name="frontend")

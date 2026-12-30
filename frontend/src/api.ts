@@ -75,6 +75,43 @@ export interface PeriodRecord {
   }[]
 }
 
+export interface Proposed {
+  title: string
+  code: string | null
+  groups: number
+  expected: number
+  baseline: number
+  structure_gain: number
+  numbers: number[][]
+}
+
+export interface NextPage {
+  category: string
+  source: string | null
+  period: number | null
+  scheduled_at: string | null
+  produced_at: string | null
+  seen_until: number | null
+  expired: boolean
+  proposals: Proposed[]
+}
+
+export interface SystemStatus {
+  version: string
+  free_bytes: number
+  database_bytes: number
+  database_changed_at: string
+  categories: {
+    category: string
+    periods: number
+    last: number | null
+    last_date: string | null
+    strategies: number
+    scored: number
+  }[]
+  work: { title: string; running: boolean }[]
+}
+
 const OFFLINE = '無法連線到本機服務。請確認執行 ./msa run 的視窗還開著。'
 
 export async function read<T>(path: string, signal?: AbortSignal): Promise<T> {

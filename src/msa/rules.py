@@ -1,6 +1,6 @@
 """達標規則與逐組計分。只要有一組達標，這一期就算成功。
 
-每一期適用哪一條規則，由資料庫的 period 表依期號決定。
+已經存進資料庫的期次，適用哪一條規則由 period 表決定；還沒有結果的下一期用 rule_for。
 """
 
 from typing import NamedTuple
@@ -28,6 +28,10 @@ RULES = {
     "P638-1": Rule("P638", 3, 1),
     "T539-1": Rule("T539", 2, 2),
 }
+
+
+def rule_for(category: str, period: int) -> str:
+    return "B649-2" if category == "B649" and period >= B649_WIDENED_AT else f"{category}-1"
 
 
 class Marks(NamedTuple):

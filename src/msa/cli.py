@@ -14,6 +14,7 @@ import uvicorn
 
 from msa.api import create_app
 from msa.frontend import FrontendError, ensure_built
+from msa.legacy import forecasts
 from msa.legacy.baseline import BaselineError
 from msa.legacy.migrate import MigrationError, migrate
 from msa.places import ROOT, PlaceError
@@ -52,7 +53,9 @@ def run(port: int, open_browser: bool) -> int:
         return 1
 
     server = uvicorn.Server(
-        uvicorn.Config(create_app(dist), host=HOST, port=port, log_level="warning")
+        uvicorn.Config(
+            create_app(dist, source=forecasts.latest), host=HOST, port=port, log_level="warning"
+        )
     )
     url = f"http://{HOST}:{port}/"
     print(f"已啟動：{url}（按 Ctrl+C 結束）", flush=True)
