@@ -2,7 +2,7 @@
 
 數學統計分析：策略排行、下期組合與逐期紀錄。所有資料與計算都留在本機。
 
-目前有程式骨架、資料庫、排行計算與轉換程式。畫面還沒接上資料。
+目前有資料庫、排行計算、轉換程式、排行與策略詳情、預測下一期與系統狀態，以及全部啟用中的策略程式。還沒有補算與期次更新。
 
 ## 啟動
 
@@ -39,6 +39,21 @@ npm --prefix frontend test
 MSA_LEGACY_DB=舊正式庫的路徑 uv run --frozen pytest tests/test_legacy_real.py
 ```
 
+策略程式的核對分兩種。自動測試用造出來的期次，和舊系統的結果比對；這台電腦有正式資料庫時，可以再重算真正的期數，每個策略抽 2 期約 40 秒：
+
+```bash
+MSA_VERIFY=2 uv run --frozen pytest tests/test_strategies_real.py
+```
+
+## 策略
+
+策略只做一件事：輸入目標期以前的期次，輸出目標期的組合。
+
+- 用法是 `find(類別, 名稱).pick(更早的期次, 目標期)`，寫在 `src/msa/strategies/__init__.py`。
+- 名稱與執行方式登記在 `catalog.py`。結構版（`_layout`）與期序修正版（`__source_order_v1`）由名稱結尾決定，不用另外登記。
+- 已知最好的排法在 `tables/layouts.json`，三個類別都在同一個檔案。換了排法，結構版的結果就會改變。
+- 演算法是從舊系統原樣搬來的，奇怪的地方也照留。要改就登記成新的策略，不改原來的，否則存好的結果會對不上。
+
 ## 目錄
 
 檔案只能放在下表的位置。清單寫在 `src/msa/places.py`，測試與推送前檢查會擋下放錯的檔案；要新增位置，先由 Owner 同意。`data/` 與 `work/` 只留在這台電腦，不會提交。
@@ -50,17 +65,17 @@ MSA_LEGACY_DB=舊正式庫的路徑 uv run --frozen pytest tests/test_legacy_rea
 | `.github/workflows/` | `*.yml` | GitHub 自動測試 |
 | `src/msa/` | `*.py` | 後端。一個檔案只負責一件事 |
 | `src/msa/legacy/` | `*.py`、`baseline.json` | 讀取舊系統、轉換與比對。切換後整個刪除 |
-| `src/msa/strategies/` | `*.py` | 策略的登記與共同介面（階段 7） |
-| `src/msa/strategies/b649/` | `*.py` | 只給 B649 用的策略（階段 7） |
-| `src/msa/strategies/p638/` | `*.py` | 只給 P638 用的策略（階段 7） |
-| `src/msa/strategies/t539/` | `*.py` | 只給 T539 用的策略（階段 7） |
-| `src/msa/strategies/shared/` | `*.py` | 兩個以上類別共用的策略程式（階段 7） |
-| `src/msa/strategies/tables/` | `*.json` | 策略的固定參數表。逐期組合與成績不能放（階段 7） |
+| `src/msa/strategies/` | `*.py` | 策略的登記與共同介面 |
+| `src/msa/strategies/b649/` | `*.py` | 只給 B649 用的策略 |
+| `src/msa/strategies/p638/` | `*.py` | 只給 P638 用的策略 |
+| `src/msa/strategies/t539/` | `*.py` | 只給 T539 用的策略 |
+| `src/msa/strategies/shared/` | `*.py` | 兩個以上類別共用的策略程式 |
+| `src/msa/strategies/tables/` | `*.json` | 策略的固定參數表。逐期組合與成績不能放 |
 | `frontend/` | `index.html`、`package.json`、`package-lock.json`、`tsconfig.json`、`tsconfig.*.json`、`vite.config.ts` | 畫面的設定 |
 | `frontend/public/` | `*.svg` | 圖示 |
 | `frontend/src/` | `*.vue`、`*.ts`、`*.css` | 畫面共用的程式與樣式 |
 | `frontend/src/views/` | `*View.vue` | 一個畫面一個檔案 |
-| `frontend/src/components/` | `*.vue` | 畫面共用的元件與策略詳情抽屜（階段 8） |
+| `frontend/src/components/` | `*.vue` | 畫面共用的元件與策略詳情抽屜 |
 | `frontend/tests/` | `*.test.ts` | 畫面測試 |
 | `tests/` | `test_*.py`、`legacy_sample.py`、`public_safety.py`、`reference.py` | 後端測試、推送前檢查，以及獨立的核對程式 |
 | `data/` | `msa.db`、`msa.db-wal`、`msa.db-shm`、`msa.db-journal` | 唯一的正式資料庫。核對過才會放進來 |
