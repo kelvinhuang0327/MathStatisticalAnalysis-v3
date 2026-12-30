@@ -2,11 +2,12 @@
 
 import hashlib
 import json
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
 BASELINE: dict[str, Any] = json.loads(
-    Path(__file__).with_name("baseline.json").read_text(encoding="utf-8")
+    files("msa.legacy").joinpath("baseline.json").read_text(encoding="utf-8")
 )
 
 

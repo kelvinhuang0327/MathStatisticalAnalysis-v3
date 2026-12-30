@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 
 from msa import frontend
 from msa.api import create_app
-from msa.cli import HOST, ROOT, main
+from msa.cli import HOST, main
+from msa.places import ROOT
 
 
 @pytest.fixture

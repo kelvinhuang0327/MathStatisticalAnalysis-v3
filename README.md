@@ -29,15 +29,35 @@ npm --prefix frontend test
 MSA_LEGACY_DB=舊正式庫的路徑 uv run --frozen pytest tests/test_legacy_real.py
 ```
 
-## 結構
+## 目錄
 
-| 位置 | 內容 |
-|---|---|
-| `src/msa/` | 後端與唯一的指令入口 |
-| `src/msa/store.py` | 正式資料庫的格式，以及寫在資料庫裡的擋錯規則 |
-| `src/msa/ranking.py` | 唯一的排行函式：名次、基準、結構增益、預測增益 |
-| `src/msa/chance.py` | 隨機基準與精確期望值，全部用整數計數 |
-| `src/msa/legacy/` | 讀取舊系統、固定轉檔基準、轉換、新舊結果比對；轉換完成後整個刪除 |
-| `frontend/` | 畫面（Vue 3、TypeScript） |
-| `tests/` | 後端測試、用語檢查、公開庫檢查；`reference.py` 是獨立的核對程式 |
-| `AGENTS.md` | 開發規則 |
+檔案只能放在下表的位置。清單寫在 `src/msa/places.py`，測試與推送前檢查會擋下放錯的檔案；要新增位置，先由 Owner 同意。`data/` 與 `work/` 只留在這台電腦，不會提交。
+
+| 位置 | 可以放的檔案 | 用途 |
+|---|---|---|
+| `最上層` | `AGENTS.md`、`CLAUDE.md`、`LICENSE`、`README.md`、`msa`、`pyproject.toml`、`uv.lock`、`.gitignore`、`.python-version` | 說明、規則、設定，以及唯一的指令 |
+| `.githooks/` | `pre-push` | 推送前檢查 |
+| `.github/workflows/` | `*.yml` | GitHub 自動測試 |
+| `src/msa/` | `*.py` | 後端。一個檔案只負責一件事 |
+| `src/msa/legacy/` | `*.py`、`baseline.json` | 讀取舊系統、轉換與比對。切換後整個刪除 |
+| `src/msa/strategies/` | `*.py` | 策略的登記與共同介面（階段 7） |
+| `src/msa/strategies/b649/` | `*.py` | 只給 B649 用的策略（階段 7） |
+| `src/msa/strategies/p638/` | `*.py` | 只給 P638 用的策略（階段 7） |
+| `src/msa/strategies/t539/` | `*.py` | 只給 T539 用的策略（階段 7） |
+| `src/msa/strategies/shared/` | `*.py` | 兩個以上類別共用的策略程式（階段 7） |
+| `src/msa/strategies/tables/` | `*.json` | 策略的固定參數表。逐期組合與成績不能放（階段 7） |
+| `frontend/` | `index.html`、`package.json`、`package-lock.json`、`tsconfig.json`、`tsconfig.*.json`、`vite.config.ts` | 畫面的設定 |
+| `frontend/public/` | `*.svg` | 圖示 |
+| `frontend/src/` | `*.vue`、`*.ts`、`*.css` | 畫面共用的程式與樣式 |
+| `frontend/src/views/` | `*View.vue` | 一個畫面一個檔案 |
+| `frontend/src/components/` | `*.vue` | 畫面共用的元件與策略詳情抽屜（階段 8） |
+| `frontend/tests/` | `*.test.ts` | 畫面測試 |
+| `tests/` | `test_*.py`、`legacy_sample.py`、`public_safety.py`、`reference.py` | 後端測試、推送前檢查，以及獨立的核對程式 |
+| `data/` | `msa.db`、`msa.db-wal`、`msa.db-shm`、`msa.db-journal` | 唯一的正式資料庫。核對過才會放進來 |
+| `data/backup/` | `msa-*.db.gz` | 正式資料庫的備份，只留最新一份（階段 10） |
+| `data/warm/ranking/` | `*.warm` | 排行用的暖機狀態，只算到挑選期終點（階段 10） |
+| `data/warm/next/` | `*.warm` | 預測下一期用的暖機狀態，排行不能讀（階段 10） |
+| `data/upload/` | 不限 | 你放進來的期次檔案。程式只讀，不改也不刪（階段 11） |
+| `work/convert/` | 程式自己的暫存 | 把舊正式庫轉進新資料庫 |
+| `work/backfill/` | 程式自己的暫存 | 補算缺少的期數（階段 10） |
+| `work/import/` | 程式自己的暫存 | 轉入等待匯入的結果（階段 12） |

@@ -7,14 +7,13 @@ import threading
 import time
 import webbrowser
 from collections.abc import Sequence
-from pathlib import Path
 
 import uvicorn
 
 from msa.api import create_app
 from msa.frontend import FrontendError, ensure_built
+from msa.places import ROOT
 
-ROOT = Path(__file__).resolve().parents[2]
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8630
 

@@ -1,4 +1,4 @@
-"""公開庫檢查：資料檔、本機路徑、信箱與金鑰都不能進庫。
+"""公開庫檢查：資料檔、本機路徑、信箱與金鑰都不能進庫，檔案也只能放在規範的位置。
 
 - 測試時檢查工作目錄。
 - 推送前（.githooks/pre-push）檢查每個新提交，包含中途加過又刪掉的檔案。
@@ -10,8 +10,10 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+from msa.places import MAIN, ROOT, misplaced, stray
+
 MAX_BYTES = 1_000_000
+MAX_WORKTREES = 3
 DATA_SUFFIXES = {
     ".csv", ".db", ".env", ".gz", ".jsonl", ".key", ".parquet", ".pem", ".pkl",
     ".sqlite", ".sqlite3", ".zip",
@@ -34,6 +36,18 @@ def git(*args: str) -> bytes:
     return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True).stdout
 
 
+def check_copies(main: Path) -> list[str]:
+    return [
+        f"{path.name}：不要在旁邊另外複製一份。需要分開修改時用工作樹"
+        for path in sorted(main.parent.glob(f"{main.name}?*"))
+        if path.is_dir()
+    ]
+
+
+def _names(*args: str) -> list[str]:
+    return [name for name in git(*args, "-z").decode().split("\0") if name]
+
+
 def check_file(name: str, data: bytes) -> Iterator[str]:
     path = Path(name)
     if path.suffix.lower() in DATA_SUFFIXES or path.name.startswith(".env"):
@@ -51,18 +65,34 @@ def check_file(name: str, data: bytes) -> Iterator[str]:
 
 
 def check_worktree() -> list[str]:
-    names = git("ls-files", "-co", "--exclude-standard", "-z").decode().split("\0")
-    problems: list[str] = []
-    for name in filter(None, names):
-        path = ROOT / name
-        if path.is_file():
-            problems.extend(check_file(name, path.read_bytes()))
+    names = _names("ls-files", "-co", "--exclude-standard")
+    names = [name for name in names if (ROOT / name).is_file()]
+    problems = misplaced(names)
+    problems += stray(_names("ls-files", "-oi", "--exclude-standard"))
+    for name in names:
+        problems.extend(check_file(name, (ROOT / name).read_bytes()))
+    return problems
+
+
+def check_worktrees(paths: list[str]) -> list[str]:
+    """工作樹只能放在固定位置，合併後就刪除，才不會越積越多。"""
+    allowed = (MAIN.parent / ".task-worktrees", MAIN / ".claude" / "worktrees")
+    extra = [path for path in paths if Path(path) != MAIN]
+    problems = [
+        f"{Path(path).name}：工作樹只能建在上一層的 .task-worktrees/"
+        for path in extra
+        if not any(map(Path(path).is_relative_to, allowed)) and "/.codex/worktrees/" not in path
+    ]
+    if len(extra) > MAX_WORKTREES:
+        problems.append(f"有 {len(extra)} 個工作樹，最多 {MAX_WORKTREES} 個。先刪掉已合併的")
     return problems
 
 
 def check_clone() -> list[str]:
-    """這份複本推送前需要的兩項設定。工作樹共用同一份設定。"""
-    problems: list[str] = []
+    """這份複本推送前需要的兩項設定，以及工作樹與其他複本的位置。"""
+    listed = git("worktree", "list", "--porcelain").decode().splitlines()
+    problems = check_worktrees([x.split(" ", 1)[1] for x in listed if x.startswith("worktree ")])
+    problems += check_copies(MAIN)
     if not PRIVATE_MAIL.search(git("var", "GIT_AUTHOR_IDENT").decode().split("<")[1].split(">")[0]):
         problems.append(
             "提交信箱不是匿名信箱。請執行：git config user.email "
@@ -85,6 +115,7 @@ def check_commits(tip: str, *known: str) -> list[str]:
         if not all(PRIVATE_MAIL.search(mail) for mail in mails):
             problems.append(f"提交 {commit}：作者信箱不是 GitHub 匿名信箱")
     problems.extend(check_file("提交訊息", git("log", "--format=%B", *new)))
+    problems.extend(misplaced(_names("ls-tree", "-r", "--name-only", tip)))
     for line in git("rev-list", "--objects", *new).decode().splitlines():
         sha, _, name = line.partition(" ")
         if name and git("cat-file", "-t", sha).strip() == b"blob":

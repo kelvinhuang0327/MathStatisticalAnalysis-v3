@@ -1,0 +1,182 @@
+"""目錄規範的唯一來源：哪些檔案能放在哪裡、由誰寫、什麼時候清掉。
+
+- 測試與推送前檢查都照這份清單擋下放錯位置的檔案；README 的目錄表也由這裡產生。
+- 沒有適合的位置時先問 Owner。Owner 同意後才修改這份清單。
+- 程式要建立資料夾，只能透過這個模組。
+"""
+
+import fcntl
+import re
+import shutil
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import NamedTuple
+
+
+class Place(NamedTuple):
+    folder: str  # 結尾有斜線；根目錄是空字串
+    files: tuple[str, ...]  # 星號代表檔名的任意部分，不包含下層目錄
+    purpose: str
+
+
+# 會提交到公開庫的檔案。
+PUBLIC = (
+    Place(
+        "",
+        (
+            "AGENTS.md", "CLAUDE.md", "LICENSE", "README.md", "msa", "pyproject.toml", "uv.lock",
+            ".gitignore", ".python-version",
+        ),
+        "說明、規則、設定，以及唯一的指令",
+    ),
+    Place(".githooks/", ("pre-push",), "推送前檢查"),
+    Place(".github/workflows/", ("*.yml",), "GitHub 自動測試"),
+    Place("src/msa/", ("*.py",), "後端。一個檔案只負責一件事"),
+    Place("src/msa/legacy/", ("*.py", "baseline.json"), "讀取舊系統、轉換與比對。切換後整個刪除"),
+    Place("src/msa/strategies/", ("*.py",), "策略的登記與共同介面（階段 7）"),
+    Place("src/msa/strategies/b649/", ("*.py",), "只給 B649 用的策略（階段 7）"),
+    Place("src/msa/strategies/p638/", ("*.py",), "只給 P638 用的策略（階段 7）"),
+    Place("src/msa/strategies/t539/", ("*.py",), "只給 T539 用的策略（階段 7）"),
+    Place("src/msa/strategies/shared/", ("*.py",), "兩個以上類別共用的策略程式（階段 7）"),
+    Place(
+        "src/msa/strategies/tables/", ("*.json",),
+        "策略的固定參數表。逐期組合與成績不能放（階段 7）",
+    ),
+    Place(
+        "frontend/",
+        (
+            "index.html", "package.json", "package-lock.json", "tsconfig.json", "tsconfig.*.json",
+            "vite.config.ts",
+        ),
+        "畫面的設定",
+    ),
+    Place("frontend/public/", ("*.svg",), "圖示"),
+    Place("frontend/src/", ("*.vue", "*.ts", "*.css"), "畫面共用的程式與樣式"),
+    Place("frontend/src/views/", ("*View.vue",), "一個畫面一個檔案"),
+    Place("frontend/src/components/", ("*.vue",), "畫面共用的元件與策略詳情抽屜（階段 8）"),
+    Place("frontend/tests/", ("*.test.ts",), "畫面測試"),
+    Place(
+        "tests/", ("test_*.py", "legacy_sample.py", "public_safety.py", "reference.py"),
+        "後端測試、推送前檢查，以及獨立的核對程式",
+    ),
+)  # fmt: skip
+
+# 只留在這台電腦的資料。除了 data/upload/，都只由 ./msa run 建立、寫入與清除。
+LOCAL = (
+    Place(
+        "data/",
+        ("msa.db", "msa.db-wal", "msa.db-shm", "msa.db-journal"),
+        "唯一的正式資料庫。核對過才會放進來",
+    ),
+    Place("data/backup/", ("msa-*.db.gz",), "正式資料庫的備份，只留最新一份（階段 10）"),
+    Place("data/warm/ranking/", ("*.warm",), "排行用的暖機狀態，只算到挑選期終點（階段 10）"),
+    Place("data/warm/next/", ("*.warm",), "預測下一期用的暖機狀態，排行不能讀（階段 10）"),
+    Place("data/upload/", ("*",), "你放進來的期次檔案。程式只讀，不改也不刪（階段 11）"),
+)
+
+# 每種工作固定一個暫存資料夾，同時只能跑一份；完成後由程式刪除，中斷時留著接續。
+WORK = {
+    "convert": "把舊正式庫轉進新資料庫",
+    "backfill": "補算缺少的期數（階段 10）",
+    "import": "轉入等待匯入的結果（階段 12）",
+}
+
+# 工具自己產生、隨時可以刪掉重建的東西。
+CACHES = (
+    ".venv/", ".pytest_cache/", ".ruff_cache/", "frontend/node_modules/", "frontend/dist/",
+    ".claude/",
+)  # fmt: skip
+CACHE_NAMES = ("__pycache__", ".DS_Store")
+
+# 檔名不帶日期、任務代號或版次，改版就改原檔。策略沿用自己的名稱，不受此限。
+_DATED = re.compile(r"(?:19|20)\d{6}|(?:^|[-_.])[rv]\d+(?=[-_.]|$)", re.IGNORECASE)
+
+
+def _matches(place: Place, path: str) -> bool:
+    name = path.rpartition("/")[2]
+    return path == place.folder + name and any(
+        re.fullmatch(".+".join(map(re.escape, pattern.split("*"))), name) for pattern in place.files
+    )
+
+
+def misplaced(paths: Iterable[str]) -> list[str]:
+    """公開庫裡放錯位置或命名不合規範的檔案。"""
+    problems: list[str] = []
+    for path in paths:
+        if not any(_matches(place, path) for place in PUBLIC):
+            problems.append(f"{path}：不在目錄規範裡。先問 Owner，不要自己新增位置")
+        elif not path.startswith("src/msa/strategies/") and _DATED.search(path.rpartition("/")[2]):
+            problems.append(f"{path}：檔名不能帶日期、任務代號或版次")
+    return problems
+
+
+def stray(paths: Iterable[str]) -> list[str]:
+    """不會提交、但出現在專案資料夾裡的東西，只能是快取或 data/、work/ 裡規定的內容。"""
+    problems: list[str] = []
+    for path in paths:
+        if (
+            path.startswith(CACHES)
+            or any(name in path.split("/") for name in CACHE_NAMES)
+            or any(_matches(place, path) for place in LOCAL)
+            or (path.startswith("work/") and path.split("/")[1] in WORK and path.count("/") > 1)
+        ):
+            continue
+        problems.append(f"{path}：不在目錄規範裡。先看清楚內容，再問 Owner 要不要留")
+    return problems
+
+
+def table() -> str:
+    """README 的目錄表。"""
+    rows = ["| 位置 | 可以放的檔案 | 用途 |", "|---|---|---|"]
+    for place in PUBLIC + LOCAL:
+        files = "、".join(f"`{name}`" if name != "*" else "不限" for name in place.files)
+        rows.append(f"| `{place.folder or '最上層'}` | {files} | {place.purpose} |")
+    rows += [f"| `work/{name}/` | 程式自己的暫存 | {purpose} |" for name, purpose in WORK.items()]
+    return "\n".join(rows)
+
+
+def _main_checkout(root: Path) -> Path:
+    """工作樹的 .git 是一個檔案，內容指向主資料夾。"""
+    git = root / ".git"
+    if git.is_file():
+        return Path(git.read_text(encoding="utf-8").removeprefix("gitdir:").strip()).parents[2]
+    return root
+
+
+ROOT = Path(__file__).resolve().parents[2]
+MAIN = _main_checkout(ROOT)
+DATABASE = MAIN / "data" / "msa.db"
+
+
+class PlaceError(Exception):
+    """現在不能使用這個位置，訊息直接顯示給使用者。"""
+
+
+@contextmanager
+def working(purpose: str) -> Iterator[Path]:
+    """取得這種工作的暫存資料夾。正常結束就刪除；中途出錯會留下，下次接續。"""
+    if purpose not in WORK:
+        raise ValueError(f"目錄規範沒有這種工作：{purpose}")
+    if ROOT != MAIN:
+        raise PlaceError("工作樹只能讀正式資料。請到主資料夾執行。")
+    folder = MAIN / "work" / purpose
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "lock").open("w") as lock:
+        try:
+            # 程式結束或當掉時，系統會自動放開，不會留下解不開的鎖。
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise PlaceError(f"已經有一份「{WORK[purpose]}」在執行。") from None
+        yield folder
+        shutil.rmtree(folder)
+
+
+def publish(finished: Path) -> None:
+    """把核對過的資料庫放到正式位置。已經有正式資料庫時拒絕，不覆蓋。"""
+    DATABASE.parent.mkdir(exist_ok=True)
+    try:
+        DATABASE.hardlink_to(finished)  # 目的地已存在時會失敗，不會蓋掉
+    except FileExistsError:
+        raise PlaceError("已經有正式資料庫，不會覆蓋。") from None
+    finished.unlink()
