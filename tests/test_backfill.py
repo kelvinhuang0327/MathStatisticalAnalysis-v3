@@ -49,6 +49,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setattr(places, "DATABASE", tmp_path / "data" / "msa.db")
     monkeypatch.setattr(core, "NEEDED_BYTES", 0)
     monkeypatch.setattr(core, "WORKERS", 2)
+    monkeypatch.setattr(core, "PIECES_PER_WORKER", 2)  # 分成好幾批
     monkeypatch.setattr(core, "PERIODS_PER_PIECE", 10)
     places.DATABASE.parent.mkdir()
     store = Store(places.DATABASE, create=True)
