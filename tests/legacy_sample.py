@@ -12,6 +12,7 @@ CREATE TABLE replay_backfill_tickets(cell_identity TEXT, ticket_position INTEGER
   main_numbers_json TEXT, special_numbers_json TEXT, main_hit_count INTEGER,
   special_hit INTEGER, prize_tier TEXT, PRIMARY KEY(cell_identity,ticket_position));
 CREATE TABLE replay_backfill_targets(run_id TEXT, lottery_type TEXT, target_draw_id TEXT,
+  target_draw_date TEXT,
   actual_main_numbers_json TEXT, actual_special_numbers_json TEXT);
 CREATE TABLE replay_backfill_execution_lineage(decision_type TEXT, lottery_type TEXT,
   strategy_id TEXT, strategy_version TEXT, execution_version TEXT,
@@ -42,13 +43,13 @@ PERIODS = {
 
 def add_cell(
     db: sqlite3.Connection, name: str, strategy: str, execution: str, dataset: str, period: int,
-    status: str = "COMPLETE", version: str = "v1",
+    status: str = "COMPLETE", version: str = "v1", count: int = 2,
 ) -> None:  # fmt: skip
     cell = f"{name}|{strategy}|{version}|{execution}|{dataset}|{period}"
     predicted, details = [], []
     if status == "COMPLETE":
         for place, ((numbers, second), (hits, second_hit, tier)) in enumerate(
-            zip(GROUPS[name], MARKS[name], strict=True), 1
+            zip(GROUPS[name][:count], MARKS[name], strict=False), 1
         ):
             predicted.append(
                 {"ticket_position": place, "main_numbers": numbers, "special_number": second}
@@ -62,10 +63,21 @@ def add_cell(
                 (cell, place, json.dumps(numbers), json.dumps([] if second is None else [second]),
                  hits, int(second_hit), tier),
             )  # fmt: skip
-    payload = json.dumps({"predicted_tickets": predicted, "hit_details": details})
+    payload = json.dumps(
+        {"predicted_tickets": predicted, "hit_details": details, "expected_native_ticket_count": 2}
+    )
     db.execute(
         "INSERT INTO replay_backfill_cells VALUES(?,?,?,?,?,?,?,?,?)",
         (cell, name, strategy, version, execution, dataset, str(period), status, payload),
+    )
+
+
+def activate(
+    db: sqlite3.Connection, name: str, strategy: str, execution: str, version: str = "v1"
+) -> None:
+    db.execute(
+        "INSERT INTO replay_backfill_execution_lineage VALUES('ACTIVATE',?,?,?,?,NULL)",
+        (name, strategy, version, execution),
     )
 
 
@@ -81,7 +93,7 @@ def build(path: Path) -> Path:
         )
         for period in periods:
             db.execute(
-                "INSERT INTO replay_backfill_targets VALUES('r1',?,?,?,?)",
+                "INSERT INTO replay_backfill_targets VALUES('r1',?,?,'2026-01-01',?,?)",
                 (name, str(period), json.dumps(first), json.dumps(second)),
             )
             warmup = "NOT_ELIGIBLE" if period == periods[0] else "COMPLETE"

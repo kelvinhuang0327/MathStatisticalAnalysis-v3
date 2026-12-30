@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 from msa.groups import pack, pack_outcome
-from msa.legacy.records import ConflictError, Key, Mark, Record, State
+from msa.legacy.records import ConflictError, Key, Mark, Record
 from msa.periods import BOUNDARIES
+from msa.store import State
 
 CATEGORY_NAMES = {"B649": "BIG_LOTTO", "P638": "POWER_LOTTO", "T539": "DAILY_539"}
 _CATEGORY_OF = {name: category for category, name in CATEGORY_NAMES.items()}
@@ -66,6 +67,44 @@ class LegacyDatabase:
 
     def strategies(self) -> list[Key]:
         return sorted(self._active)
+
+    def execution(self, key: Key) -> str:
+        """啟用中的執行版本，也就是舊系統的程式指紋。"""
+        return self._active[key]
+
+    def mother_of(self, key: Key) -> Key | None:
+        """排法版本沿用母策略的組合。母策略沒有啟用時回傳 None。"""
+        if not key.name.endswith("_layout"):
+            return None
+        name, version = key.name.removesuffix("_layout"), key.version.removesuffix("+layout_v1")
+        found = [k for k in self._active if (k.category, k.name) == (key.category, name)]
+        # 少數排法版本自己另外編版本號；母策略只有一個啟用版本時，就是那一個。
+        same = [k for k in found if k.version == version] or found
+        if len(same) > 1:
+            raise ValueError(f"{key} 有多個可能的母策略版本")
+        return same[0] if same else None
+
+    def declared_groups(self, key: Key) -> int:
+        """策略登記的組數。沒有任何一期完成時，只能從這裡得知。"""
+        for (text,) in self._db.execute(
+            "SELECT c.payload_json" + _SELECT.format(join=""), self._parameters(key)
+        ):
+            payload = json.loads(text)
+            for name in ("expected_native_ticket_count", "native_ticket_count"):
+                if payload.get(name):
+                    return int(payload[name])
+        raise ValueError(f"{key} 沒有登記組數")
+
+    def dates(self, category: str) -> dict[int, str]:
+        rows = self._db.execute(
+            "SELECT DISTINCT CAST(target_draw_id AS INTEGER),target_draw_date "
+            "FROM replay_backfill_targets "
+            "WHERE lottery_type=? AND CAST(target_draw_id AS INTEGER)<=?",
+            (CATEGORY_NAMES[category], BOUNDARIES[category].selection_end),
+        ).fetchall()
+        if len(rows) != len(dict(rows)):
+            raise ConflictError(f"{category} 有期次的日期不一致")
+        return dict(rows)
 
     def outcomes(self, category: str) -> dict[int, int]:
         """挑選期每一期的實際結果。各次執行保存的內容必須一致；有一次執行留了 1 筆空白，略過。"""
@@ -141,7 +180,7 @@ def _record(status: str, groups: list[tuple[int, int, Mark]]) -> Record:
     if [place for place, _, _ in groups] != list(range(1, len(groups) + 1)):
         raise ValueError("組的位置不是從 1 開始連續編號")
     return Record(
-        _STATES.get(status, State.OTHER),
+        _STATES[status],
         tuple(value for _, value, _ in groups),
         tuple(mark for _, _, mark in groups),
     )
