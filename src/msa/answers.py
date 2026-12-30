@@ -118,6 +118,7 @@ class PeriodRecord(BaseModel):
     state: str
     success: bool | None
     groups: list[PlayedGroup]
+    recomputed: bool
 
 
 class RecordsPage(BaseModel):
@@ -154,6 +155,7 @@ class CategoryStatus(BaseModel):
     strategies: int
     scored: int
     missing: int
+    next_period: int | None  # 手動輸入時預填的期號
 
 
 class BackfillStatus(BaseModel):
@@ -165,6 +167,36 @@ class BackfillStatus(BaseModel):
     total: int | None
     problems: list[str]
     error: str | None
+
+
+class PeriodContent(BaseModel):
+    """一期的內容，也是手動輸入與選擇時送來的格式。"""
+
+    category: str
+    period: int
+    date: str
+    numbers: list[int]
+    second: int | None = None
+
+
+class ConflictOption(PeriodContent):
+    source: str
+
+
+class ConflictStatus(BaseModel):
+    category: str
+    period: int
+    fixed: bool  # 挑選期的資料不能改
+    options: list[ConflictOption]
+
+
+class IntakeStatus(BaseModel):
+    """最近一次更新的結果。"""
+
+    added: dict[str, int]
+    gaps: dict[str, int]  # 缺少的期號，後面的先不加入
+    conflicts: list[ConflictStatus]
+    problems: list[str]
 
 
 class WorkStatus(BaseModel):
@@ -180,3 +212,4 @@ class SystemStatus(BaseModel):
     categories: list[CategoryStatus]
     work: list[WorkStatus]
     backfill: BackfillStatus
+    intake: IntakeStatus | None

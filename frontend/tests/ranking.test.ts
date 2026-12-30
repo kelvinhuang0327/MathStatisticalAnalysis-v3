@@ -69,10 +69,10 @@ const RECORDS = {
   records: [
     {
       period: 115000011, date: '2026-02-06', numbers: [1, 2, 3, 4, 5, 6], second: 9,
-      state: '完成', success: true,
+      state: '完成', success: true, recomputed: true,
       groups: [{ numbers: [1, 2, 3, 40, 41, 42], second: null, hits: 3, second_hit: false, success: true }],
     },
-    { period: 115000010, date: '2026-02-03', numbers: [1, 2, 3, 4, 5, 6], second: 9, state: '暖機', success: null, groups: [] },
+    { period: 115000010, date: '2026-02-03', numbers: [1, 2, 3, 4, 5, 6], second: 9, state: '暖機', success: null, recomputed: false, groups: [] },
   ],
   more: false,
 }

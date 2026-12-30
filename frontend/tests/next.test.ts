@@ -38,11 +38,12 @@ const STATUS: SystemStatus = {
   database_bytes: 111e6,
   database_changed_at: '2026-12-30T15:11:00Z',
   categories: [
-    { category: 'B649', periods: 2093, last: 115000011, last_date: '2026-02-06', strategies: 409, scored: 492555, missing: 351353 },
-    { category: 'P638', periods: 0, last: null, last_date: null, strategies: 0, scored: 0, missing: 0 },
+    { category: 'B649', periods: 2093, last: 115000011, last_date: '2026-02-06', strategies: 409, scored: 492555, missing: 351353, next_period: 115000012 },
+    { category: 'P638', periods: 0, last: null, last_date: null, strategies: 0, scored: 0, missing: 0, next_period: null },
   ],
   work: [{ title: '把舊正式庫轉進新資料庫', running: false }],
   backfill: { running: false, stopping: false, done: 0, total: null, problems: [], error: null },
+  intake: null,
 }
 
 let answers: Record<string, unknown>
@@ -136,9 +137,10 @@ test('補算可以開始、看進度與停止', async () => {
   expect(app.text()).toContain('已完成 5,000 /')
   await press('停止')
   expect(app.text()).not.toContain('已完成')
+  const headers = '{"X-MSA":"1","Content-Type":"application/json"}'
   expect(sent).toEqual([
-    'POST /api/backfill {"X-MSA":"1"}',
-    'DELETE /api/backfill {"X-MSA":"1"}',
+    `POST /api/backfill ${headers}`,
+    `DELETE /api/backfill ${headers}`,
   ])
   vi.useRealTimers()
 })
@@ -151,6 +153,77 @@ test('沒有補算的策略會列出原因', async () => {
   await start('#/status')
   expect(app.text()).toContain('有 1 個策略沒有補算')
   expect(app.text()).toContain('重算的結果和存好的不同')
+})
+
+const option = (source: string, numbers: number[]) => ({
+  category: 'B649', period: 115000113, date: '2026-12-11', numbers, second: 7, source,
+})
+
+test('更新到最新：列出新增、缺期與不同的內容，選了才會送出', async () => {
+  const sent: [string, unknown][] = []
+  vi.stubGlobal('fetch', async (path: string, options: RequestInit = {}) => {
+    if (options.method) sent.push([path, JSON.parse(String(options.body ?? 'null'))])
+    if (path === '/api/update')
+      answers['/api/status'] = {
+        ...STATUS,
+        intake: {
+          added: { B649: 7, T539: 0 },
+          gaps: { T539: 115000300 },
+          problems: ['連不上官方網站'],
+          conflicts: [
+            {
+              category: 'B649', period: 115000113, fixed: false,
+              options: [option('目前使用的', [1, 2, 3, 4, 5, 6]), option('官方網站', [1, 2, 3, 4, 5, 8])],
+            },
+          ],
+        },
+      }
+    return { ok: true, json: async () => answers[path] }
+  })
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true)
+  vi.stubGlobal('confirm', confirm)
+  await start('#/status')
+  await app.findAll('button').find((button) => button.text() === '更新到最新')!.trigger('click')
+  await flushPromises()
+  const text = app.text()
+  expect(text).toContain('新增 B649 7 期。')
+  expect(text).toContain('T539 缺第 115000300 期')
+  expect(text).toContain('連不上官方網站')
+  expect(text).toContain('官方網站：2026-12-11　1、2、3、4、5、8 ＋ 7')
+  const pick = async (index: number) => {
+    await app.findAll('fieldset button')[index]!.trigger('click')
+    await flushPromises()
+  }
+  await pick(1) // 取消確認就不送出
+  expect(sent.length).toBe(1)
+  await pick(1)
+  await pick(0) // 保留目前的不必確認
+  expect(confirm).toHaveBeenCalledTimes(2)
+  const { source: _, ...chosen } = option('', [1, 2, 3, 4, 5, 8])
+  expect(sent[1]).toEqual(['/api/choices', chosen])
+})
+
+test('手動輸入先檢查號碼的個數', async () => {
+  const sent: unknown[] = []
+  vi.stubGlobal('fetch', async (path: string, options: RequestInit = {}) => {
+    if (options.method) sent.push(JSON.parse(String(options.body)))
+    return { ok: true, json: async () => answers[path] }
+  })
+  await start('#/status')
+  expect((app.get('input[name=period]').element as HTMLInputElement).value).toBe('115000012')
+  await app.get('input[name=date]').setValue('2026-02-10')
+  await app.get('input[name=numbers]').setValue('1 2 3 4 5')
+  await app.get('input[name=second]').setValue('7')
+  await app.get('form').trigger('submit')
+  await flushPromises()
+  expect(app.text()).toContain('B649 要輸入 6 個號碼')
+  expect(sent).toEqual([])
+  await app.get('input[name=numbers]').setValue('1, 2、3 4 5 06')
+  await app.get('form').trigger('submit')
+  await flushPromises()
+  expect(sent).toEqual([
+    { category: 'B649', period: 115000012, date: '2026-02-10', numbers: [1, 2, 3, 4, 5, 6], second: 7 },
+  ])
 })
 
 test('數字格式', () => {

@@ -49,6 +49,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setattr(places, "DATABASE", tmp_path / "data" / "msa.db")
     monkeypatch.setattr(core, "NEEDED_BYTES", 0)
     monkeypatch.setattr(core, "WORKERS", 2)
+    monkeypatch.setattr(core, "PIECES_PER_WORKER", 2)  # 分成好幾批
     monkeypatch.setattr(core, "PERIODS_PER_PIECE", 10)
     places.DATABASE.parent.mkdir()
     store = Store(places.DATABASE, create=True)
@@ -171,7 +172,8 @@ def test_strategies_never_see_a_period_that_is_not_earlier(home: Path) -> None:
     pieces, _ = plan(store, "T539")
     chosen = {period for piece in pieces for period in piece.periods}
     assert chosen == set(ALLOWED)
-    assert [len(piece.members) for piece in pieces] == [1] * 6 + [2] * 6  # 母策略和結構版一起算
+    assert sorted(len(piece.members) for piece in pieces) == [1] * 6 + [2] * 6  # 和母策略一起算
+    assert pieces[0].periods[-1] == ALLOWED[-1]  # 最新的先算
 
 
 def test_layout_version_reuses_its_parent(monkeypatch: pytest.MonkeyPatch) -> None:

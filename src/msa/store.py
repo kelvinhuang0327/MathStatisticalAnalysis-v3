@@ -250,6 +250,36 @@ class Store:
                     (category, period, date, outcome, fingerprint),
                 )
 
+    def correct_period(self, category: str, period: int, date: str, outcome: int) -> int:
+        """更正挑選期以後的一期，回傳要重新補算幾筆。
+
+        之後每一期的指紋都接著前一期算，策略也看過錯的內容，所以從這一期起的結果全部刪除重算。
+        """
+        with self.writing():
+            rows = self.db.execute(
+                "SELECT period,date,outcome,phase FROM period WHERE category=? AND period>=? "
+                "ORDER BY period",
+                (category, period),
+            ).fetchall()
+            if not rows or rows[0][0] != period:
+                raise StoreError("沒有這一期")
+            if rows[0][3] == Phase.SELECTION:
+                raise StoreError("挑選期的資料已經核對過，不能修改")
+            versions = (
+                "version IN (SELECT v.id FROM version v JOIN strategy s ON s.id=v.strategy "
+                "WHERE s.category=?) AND period>=?"
+            )
+            self.db.execute(f"DELETE FROM score WHERE {versions}", (category, period))
+            removed = self.db.execute(f"DELETE FROM result WHERE {versions}", (category, period))
+            # 平常不能刪除期次。只在這一批裡暫時解除，中途出錯會連同解除一起取消。
+            self.db.execute("DROP TRIGGER period_kept")
+            self.db.execute("DELETE FROM period WHERE category=? AND period>=?", (category, period))
+            self.db.execute(SCHEMA["period_kept"])
+            self.add_periods(
+                category, [(period, date, outcome), *((p, d, o) for p, d, o, _ in rows[1:])]
+            )
+            return removed.rowcount
+
     def add_strategy(self, category: str, name: str, groups: int) -> int:
         """已經有就回傳原本的編號。組數不同就是不同的策略。"""
         with self.writing():

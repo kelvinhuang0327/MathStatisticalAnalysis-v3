@@ -12,6 +12,8 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import closing
+from itertools import batched
 from multiprocessing import get_context
 from multiprocessing.synchronize import Event
 from pathlib import Path
@@ -135,6 +137,7 @@ def plan(store: Store, category: str) -> tuple[list[Piece], list[str]]:
                     chosen,
                 )
             )
+    pieces.sort(key=lambda piece: -piece.periods[-1])  # 最新的期次先算
     return pieces, problems
 
 
@@ -273,39 +276,52 @@ def _run(
     done, total = 0, sum(len(member.missing) for piece in pieces for member in piece.members)
     progress = Progress(done, total, tuple(problems))
     report(progress)
-    if not pieces:
-        return progress
+    with closing(_computed(pieces, stop)) as finished:
+        for computed in finished:
+            done += _write(store, computed)
+            problems += [each for each in computed.problems if each not in problems]
+            progress = Progress(done, total, tuple(problems))
+            report(progress)
+    return progress
+
+
+def _computed(pieces: Sequence[Piece], stop: threading.Event) -> Iterator[Computed]:
+    """用多個程序計算，算好一份就交回一份。
+
+    程序算久了記憶體會變多，所以每批換一組新的。不用 max_tasks_per_child：
+    Python 3.13 在換程序時可能漏補新的，工作就會停住不動。
+    """
     context = get_context("spawn")
     stopping = context.Event()
-    with ProcessPoolExecutor(
-        WORKERS, context, _start_worker, (places.DATABASE, stopping),
-        max_tasks_per_child=PIECES_PER_WORKER,
-    ) as pool:  # fmt: skip
-        try:
-            running: set[Future[Computed]] = set()
-            waiting = iter(pieces)
-            while True:
-                while len(running) < WORKERS * 2 and not stop.is_set():
-                    if (piece := next(waiting, None)) is None:
+    for batch in batched(pieces, WORKERS * PIECES_PER_WORKER, strict=False):
+        if stop.is_set():
+            return
+        with ProcessPoolExecutor(
+            WORKERS, context, _start_worker, (places.DATABASE, stopping)
+        ) as pool:
+            try:
+                running: set[Future[Computed]] = set()
+                waiting = iter(batch)
+                while True:
+                    while len(running) < WORKERS * 2 and not stop.is_set():
+                        if (piece := next(waiting, None)) is None:
+                            break
+                        running.add(pool.submit(_compute_in_worker, piece))
+                    if not running:
                         break
-                    running.add(pool.submit(_compute_in_worker, piece))
-                if not running:
-                    return progress
-                finished, running = wait(running, timeout=1, return_when=FIRST_COMPLETED)
-                if stop.is_set():
-                    stopping.set()
-                for future in finished:
-                    computed = future.result()
-                    done += _write(store, computed)
-                    problems += [each for each in computed.problems if each not in problems]
-                    progress = Progress(done, total, tuple(problems))
-                    report(progress)
-        except BrokenProcessPool:
-            raise BackfillError("計算程序中途結束。已經寫入的都保留，重新執行會接續。") from None
-        except BaseException:
-            stopping.set()
-            pool.shutdown(wait=False, cancel_futures=True)
-            raise
+                    finished, running = wait(running, timeout=1, return_when=FIRST_COMPLETED)
+                    if stop.is_set():
+                        stopping.set()
+                    for future in finished:
+                        yield future.result()
+            except BrokenProcessPool:
+                raise BackfillError(
+                    "計算程序中途結束。已經寫入的都保留，重新執行會接續。"
+                ) from None
+            except BaseException:
+                stopping.set()
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
 
 
 class Runner:

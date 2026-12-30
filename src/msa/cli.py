@@ -16,6 +16,7 @@ from msa import CATEGORIES
 from msa.api import create_app
 from msa.backfill import BackfillError, Progress, backfill
 from msa.frontend import FrontendError, ensure_built
+from msa.intake import Intake, IntakeError
 from msa.legacy import forecasts
 from msa.legacy.baseline import BaselineError
 from msa.legacy.migrate import MigrationError, migrate
@@ -85,6 +86,24 @@ def convert(source: Path) -> int:
     return 0
 
 
+def update() -> int:
+    """取得新的期次，再補算。適合排程執行：有需要選擇的內容時，結束代碼不是 0。"""
+    try:
+        found = Intake().update()
+    except (PlaceError, IntakeError, StoreError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    print("新增期次：" + "、".join(f"{c} {n} 期" for c, n in found.added.items()))
+    for problem in found.problems:
+        print(problem, file=sys.stderr)
+    for category, period in found.gaps.items():
+        print(f"{category} 缺第 {period} 期，之後的先不加入", file=sys.stderr)
+    for conflict in found.conflicts:
+        text = f"{conflict.category} 第 {conflict.period} 期有不同的內容，請到系統狀態頁選擇"
+        print(text, file=sys.stderr)
+    return fill() or int(bool(found.problems or found.gaps or found.conflicts))
+
+
 def fill() -> int:
     signal.signal(signal.SIGINT, _stop_once)
     started = shown = time.monotonic()
@@ -124,9 +143,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_parser.add_argument(
         "--backfill", action="store_true", help="只補算缺少的期數，不啟動畫面；可以隨時中斷"
     )
+    run_parser.add_argument("--update", action="store_true", help="取得新的期次並補算，不啟動畫面")
     args = parser.parse_args(argv)
     if args.convert:
         return convert(args.convert)
+    if args.update:
+        return update()
     if args.backfill:
         return fill()
     return run(args.port, not args.no_browser)

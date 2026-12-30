@@ -66,6 +66,7 @@ export interface PeriodRecord {
   second: number | null
   state: string
   success: boolean | null
+  recomputed: boolean
   groups: {
     numbers: number[]
     second: number | null
@@ -105,6 +106,26 @@ export interface Backfill {
   error: string | null
 }
 
+export interface PeriodContent {
+  category: string
+  period: number
+  date: string
+  numbers: number[]
+  second: number | null
+}
+
+export interface Intake {
+  added: Record<string, number>
+  gaps: Record<string, number>
+  conflicts: {
+    category: string
+    period: number
+    fixed: boolean
+    options: (PeriodContent & { source: string })[]
+  }[]
+  problems: string[]
+}
+
 export interface SystemStatus {
   version: string
   free_bytes: number
@@ -118,9 +139,11 @@ export interface SystemStatus {
     strategies: number
     scored: number
     missing: number
+    next_period: number | null
   }[]
   work: { title: string; running: boolean }[]
   backfill: Backfill
+  intake: Intake | null
 }
 
 const OFFLINE = '無法連線到本機服務。請確認執行 ./msa run 的視窗還開著。'
@@ -141,8 +164,12 @@ export async function read<T>(path: string, options: RequestInit = {}): Promise<
 }
 
 /** 開始或停止本機的工作。少了這個標頭，本機服務會拒絕。 */
-export function send<T>(method: 'POST' | 'DELETE', path: string): Promise<T> {
-  return read<T>(path, { method, headers: { 'X-MSA': '1' } })
+export function send<T>(method: 'POST' | 'DELETE', path: string, content?: object): Promise<T> {
+  return read<T>(path, {
+    method,
+    headers: { 'X-MSA': '1', 'Content-Type': 'application/json' },
+    body: content ? JSON.stringify(content) : null,
+  })
 }
 
 /** 路徑改變就重新讀取。讀取期間保留前一份內容；較慢的舊請求不會蓋掉新的結果。 */

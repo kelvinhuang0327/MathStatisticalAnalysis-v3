@@ -51,7 +51,12 @@ const matches = (record: PeriodRecord, number: number) => record.numbers.include
         <template v-for="record in records" :key="record.period">
           <tr>
             <td>{{ record.period }}</td>
-            <td>{{ record.date }}</td>
+            <td>
+              {{ record.date
+              }}<template v-if="record.recomputed"
+                ><br /><span class="soft">事後重算</span></template
+              >
+            </td>
             <td>{{ outcome(record) }}</td>
             <td v-if="record.success === null">{{ record.state }}</td>
             <td v-else-if="record.success">✓ 達標 {{ reached(record) }} 組</td>

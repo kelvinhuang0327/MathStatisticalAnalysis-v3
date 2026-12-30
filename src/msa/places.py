@@ -72,7 +72,7 @@ LOCAL = (
     Place("data/backup/", ("msa-*.db.gz",), "正式資料庫的備份，只留最新一份（階段 10）"),
     Place("data/warm/ranking/", ("*.warm",), "排行用的暖機狀態，只算到挑選期終點（階段 10）"),
     Place("data/warm/next/", ("*.warm",), "預測下一期用的暖機狀態，排行不能讀（階段 10）"),
-    Place("data/upload/", ("*",), "你放進來的期次檔案。程式只讀，不改也不刪（階段 11）"),
+    Place("data/upload/", ("*",), "你放進來的期次檔案。程式只讀，不改也不刪"),
 )
 
 # 每種工作固定一個暫存資料夾，同時只能跑一份；完成後由程式刪除，中斷時留著接續。
@@ -147,6 +147,7 @@ def _main_checkout(root: Path) -> Path:
 ROOT = Path(__file__).resolve().parents[2]
 MAIN = _main_checkout(ROOT)
 DATABASE = MAIN / "data" / "msa.db"
+UPLOAD = MAIN / "data" / "upload"
 
 
 class PlaceError(Exception):
