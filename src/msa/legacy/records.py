@@ -1,16 +1,9 @@
 """新舊兩邊共用的逐期紀錄格式。比對只看這裡列出的內容。"""
 
 from collections.abc import Iterable
-from enum import StrEnum
 from typing import NamedTuple, Protocol
 
-
-class State(StrEnum):
-    COMPLETE = "完成"
-    WARMUP = "暖機"
-    FAILED = "失敗"
-    CLOSED = "不出組合"
-    OTHER = "其他"
+from msa.store import State
 
 
 class Key(NamedTuple):

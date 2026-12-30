@@ -7,6 +7,7 @@ from typing import NamedTuple
 
 from msa import CATEGORIES
 from msa.legacy.records import ConflictError, Key, Record, Source
+from msa.store import State
 
 
 class Difference(NamedTuple):
@@ -21,6 +22,7 @@ class Report:
     strategies: int = 0
     periods: int = 0
     groups: int = 0
+    uneven: int = 0  # 組數和平常不同、依規定不轉入的期數
     differences: list[Difference] = field(default_factory=list)
 
     @property
@@ -49,6 +51,11 @@ def compare_records(key: Key, period: int, old: Record, new: Record) -> Iterator
         yield Difference("命中不同", key, period)
 
 
+def _left_out_for_uneven_groups(old: Record, new: Record, usual: int) -> bool:
+    """組數和這個策略平常不同的期數，新庫只留狀態。平常的組數從舊資料另外數，不看新庫登記的。"""
+    return new == Record(State.UNEVEN) and old.state is State.COMPLETE and len(old.groups) != usual
+
+
 def compare(old: Source, new: Source, keys: Iterable[Key] | None = None) -> Report:
     """比對兩邊。指定 keys 時只比這些策略，否則連策略清單也要相同。"""
     report = Report()
@@ -74,12 +81,16 @@ def compare(old: Source, new: Source, keys: Iterable[Key] | None = None) -> Repo
             report.differences.append(Difference("重複但內容不同", key, detail=str(error)))
             continue
         report.strategies += 1
+        sizes = Counter(len(record.groups) for record in a_results.values() if record.groups)
+        usual = max(sizes, key=lambda size: (sizes[size], size), default=0)
         for period in sorted(a_results.keys() | b_results.keys()):
             a_record, b_record = a_results.get(period), b_results.get(period)
             if a_record is None:
                 report.differences.append(Difference("多了期數", key, period))
             elif b_record is None:
                 report.differences.append(Difference("少了期數", key, period))
+            elif _left_out_for_uneven_groups(a_record, b_record, usual):
+                report.uneven += 1
             else:
                 report.periods += 1
                 report.groups += len(a_record.groups)

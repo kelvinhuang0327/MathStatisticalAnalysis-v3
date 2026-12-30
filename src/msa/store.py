@@ -35,6 +35,13 @@ class State(StrEnum):
     WARMUP = "暖機"
     FAILED = "失敗"
     CLOSED = "不出組合"
+    UNEVEN = "組數不同"  # 這一期的組數和策略登記的不同，不能放在一起比較
+
+
+type Result = tuple[int, State, Sequence[int]]
+"""（期號、狀態、組合）。只有狀態是「完成」才有組合。"""
+type Score = tuple[int, str, bool, int]
+"""（期號、規則、是否達標、精確期望值的分子）。"""
 
 
 def _listed(values: Iterable[str]) -> str:
@@ -203,7 +210,10 @@ class Store:
 
     @contextmanager
     def writing(self) -> Iterator[None]:
-        """一批寫入：全部成功才算數，中途出錯就全部取消。"""
+        """一批寫入：全部成功才算數，中途出錯就全部取消。包在外層的一批裡時，跟著外層走。"""
+        if self.db.in_transaction:
+            yield
+            return
         self.db.execute("BEGIN IMMEDIATE")
         try:
             yield
@@ -288,10 +298,7 @@ class Store:
             if changed.rowcount != 1:
                 raise StoreError("沒有這個策略版本")
 
-    def add_results(
-        self, version: int, results: Iterable[tuple[int, State, Sequence[int]]]
-    ) -> None:
-        """寫入（期號、狀態、組合）。只有狀態是「完成」才有組合。"""
+    def add_results(self, version: int, results: Iterable[Result]) -> None:
         found = self.db.execute(
             "SELECT s.category FROM version v JOIN strategy s ON s.id=v.strategy WHERE v.id=?",
             (version,),
@@ -310,8 +317,7 @@ class Store:
                     "INSERT INTO result VALUES(?,?,?,?)", (version, period, state, encode(groups))
                 )
 
-    def add_scores(self, version: int, scores: Iterable[tuple[int, str, bool, int]]) -> None:
-        """寫入（期號、規則、是否達標、精確期望值的分子）。"""
+    def add_scores(self, version: int, scores: Iterable[Score]) -> None:
         with self.writing():
             self.db.executemany(
                 "INSERT INTO score VALUES(?,?,?,?,?)",

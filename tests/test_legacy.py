@@ -10,7 +10,8 @@ from msa.groups import pack
 from msa.legacy import baseline
 from msa.legacy.compare import Report, compare
 from msa.legacy.database import LegacyDatabase
-from msa.legacy.records import ConflictError, Key, Mark, Record, State
+from msa.legacy.records import ConflictError, Key, Mark, Record
+from msa.store import State
 
 ALPHA = {category: Key(category, "alpha", "v1") for category in ("B649", "P638", "T539")}
 
