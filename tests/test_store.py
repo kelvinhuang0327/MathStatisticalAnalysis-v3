@@ -1,0 +1,268 @@
+import sqlite3
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from msa.groups import pack, pack_outcome
+from msa.periods import BOUNDARIES
+from msa.scoring import score_version
+from msa.store import SCHEMA, State, Store, StoreError, encode
+
+DAY = "2026-01-01"
+A, B = pack("P638", [1, 2, 3, 4, 5, 6], 1), pack("P638", [1, 2, 3, 4, 5, 6], 8)
+OUTCOME = pack_outcome("P638", [1, 2, 3, 7, 8, 9], 2)
+END, HOLDOUT_END, GAP_END = BOUNDARIES["P638"][1:]
+RESULT = "INSERT INTO result VALUES(?,?,?,?)"
+SCORE = "INSERT INTO score VALUES(?,?,?,?,?)"
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Store:
+    """P638 一個兩組的策略；期次涵蓋四個分段的邊界。"""
+    store = Store(tmp_path / "store", create=True)
+    numbers = [END - 1, END, END + 1, HOLDOUT_END, HOLDOUT_END + 1, GAP_END, GAP_END + 1]
+    store.add_periods("P638", [(period, DAY, OUTCOME) for period in numbers])
+    assert store.add_strategy("P638", "alpha", 2) == 1
+    assert store.add_version(1, "v1", "code", {}) == 1
+    store.add_results(1, [(END, State.COMPLETE, (A, B))])
+    return store
+
+
+def rows(store: Store, table: str) -> list[tuple[object, ...]]:
+    return store.db.execute(f"SELECT * FROM {table}").fetchall()
+
+
+# 第 1 道：同一版本、同一期只有一筆
+
+
+def test_identical_result_is_stored_once(store: Store) -> None:
+    before = rows(store, "result")
+    store.add_results(1, [(END, State.COMPLETE, (A, B))])
+    assert rows(store, "result") == before
+
+
+@pytest.mark.parametrize("groups", [(A, A), (B, A)])
+def test_different_result_for_the_same_period_is_refused(store: Store, groups: tuple[int]) -> None:
+    before = rows(store, "result")
+    with pytest.raises(StoreError, match="已有內容不同的結果"):
+        store.add_results(1, [(END, State.COMPLETE, groups)])
+    assert rows(store, "result") == before
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT OR REPLACE INTO result VALUES(1,{end},'完成',{other})",
+        "INSERT OR IGNORE INTO result VALUES(1,{end},'完成',{other})",
+        "INSERT INTO result VALUES(1,{end},'完成',{other}) "
+        "ON CONFLICT DO UPDATE SET groups=excluded.groups",
+        "UPDATE result SET groups={other}",
+        "UPDATE result SET state='失敗',groups=x''",
+    ],
+)
+def test_no_sql_statement_can_overwrite_a_result(store: Store, sql: str) -> None:
+    before = rows(store, "result")
+    with pytest.raises(sqlite3.IntegrityError, match="已有內容不同的結果|不能覆蓋"):
+        store.db.execute(sql.format(end=END, other=f"x'{encode((A, A)).hex()}'"))
+    assert rows(store, "result") == before
+
+
+def test_scores_cannot_be_overwritten_and_keep_their_result(store: Store) -> None:
+    assert score_version(store, 1) == 1
+    assert score_version(store, 1) == 0
+    before = rows(store, "score")
+    ((_, _, rule, success, ways),) = before
+    store.add_scores(1, [(END, rule, success, ways)])
+    with pytest.raises(StoreError, match="已有內容不同的成績"):
+        store.add_scores(1, [(END, rule, not success, ways)])
+    for sql in ("UPDATE score SET success=1-success", "DELETE FROM result"):
+        with pytest.raises(sqlite3.IntegrityError, match="不能覆蓋|要先刪除成績"):
+            store.db.execute(sql)
+    assert rows(store, "score") == before
+
+
+# 第 2 道：長度和組數相符
+
+
+@pytest.mark.parametrize("groups", [(A,), (A, B, A), ()])
+def test_wrong_number_of_groups_is_refused(store: Store, groups: tuple[int, ...]) -> None:
+    with pytest.raises(StoreError, match="長度和組數不符"):
+        store.add_results(1, [(END - 1, State.COMPLETE, groups)])
+
+
+def test_only_complete_periods_carry_groups(store: Store) -> None:
+    store.add_results(1, [(END - 1, State.WARMUP, ())])
+    with pytest.raises(StoreError, match="長度和組數不符"):
+        store.add_results(1, [(GAP_END + 1, State.FAILED, (A, B))])
+
+
+def test_p638_second_zone_shares_the_same_eight_bytes(store: Store) -> None:
+    ((_, _, _, blob),) = rows(store, "result")
+    assert len(blob) == 16
+    assert (blob[7], blob[15]) == (1, 8)
+
+
+@pytest.mark.parametrize("group", [0, pack("B649", [1, 2, 3, 4, 5, 6]), A | 1 << 40])
+def test_groups_of_another_shape_are_refused(store: Store, group: int) -> None:
+    with pytest.raises(StoreError, match="不合規則的組合"):
+        store.add_results(1, [(END - 1, State.COMPLETE, (A, group))])
+
+
+# 第 3 道：期號存在、規則正確
+
+
+def test_unknown_period_is_refused(store: Store) -> None:
+    store.add_periods("T539", [(100000001, DAY, pack_outcome("T539", [1, 2, 3, 4, 5]))])
+    for period in (END - 2, 100000001):  # 後者只存在於另一個類別
+        with pytest.raises(StoreError, match="沒有這一期"):
+            store.add_results(1, [(period, State.COMPLETE, (A, B))])
+
+
+def test_unknown_version_is_refused(store: Store) -> None:
+    with pytest.raises(StoreError, match="沒有這個策略版本"):
+        store.add_results(2, [(END, State.COMPLETE, (A, B))])
+    with pytest.raises(sqlite3.IntegrityError, match="沒有這個策略版本"):
+        store.db.execute(RESULT, (2, END, "完成", encode((A, B))))
+
+
+@pytest.mark.parametrize("rule", ["B649-1", "B649-2", "T539-1", "P638-2", ""])
+def test_wrong_rule_is_refused(store: Store, rule: str) -> None:
+    with pytest.raises(StoreError, match="不是這一期的規則"):
+        store.add_scores(1, [(END, rule, True, 1)])
+
+
+def test_rule_and_phase_come_from_the_period_number(store: Store) -> None:
+    outcome = pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)
+    store.add_periods("B649", [(103000080, DAY, outcome), (103000081, DAY, outcome)])
+    found = store.db.execute("SELECT rule FROM period WHERE category='B649' ORDER BY period")
+    assert [rule for (rule,) in found] == ["B649-1", "B649-2"]
+    with pytest.raises(sqlite3.OperationalError, match="generated column"):
+        store.db.execute(
+            "INSERT INTO period(category,period,date,outcome,fingerprint,phase) "
+            "VALUES('P638',?,?,?,?,'挑選期')",
+            (GAP_END + 2, DAY, OUTCOME, "0" * 64),
+        )
+
+
+def test_scores_need_a_complete_result(store: Store) -> None:
+    store.add_results(1, [(END - 1, State.FAILED, ())])
+    for period in (END - 1, GAP_END + 1):
+        with pytest.raises(StoreError, match="不能計分"):
+            store.add_scores(1, [(period, "P638-1", True, 1)])
+
+
+@pytest.mark.parametrize("ways", [0, 22085449])
+def test_impossible_expectation_is_refused(store: Store, ways: int) -> None:
+    with pytest.raises(StoreError, match="超出範圍"):
+        store.add_scores(1, [(END, "P638-1", True, ways)])
+
+
+# 第 4 道：保留期與空窗期
+
+
+@pytest.mark.parametrize(
+    ("period", "phase"),
+    [
+        (END + 1, "保留期"),
+        (HOLDOUT_END, "保留期"),
+        (HOLDOUT_END + 1, "空窗期"),
+        (GAP_END, "空窗期"),
+    ],
+)
+def test_sealed_periods_are_refused(store: Store, period: int, phase: str) -> None:
+    for state, groups in ((State.COMPLETE, (A, B)), (State.FAILED, ())):
+        with pytest.raises(StoreError, match=f"{phase}的結果不能存放"):
+            store.add_results(1, [(period, state, groups)])
+    with pytest.raises(StoreError, match="不能計分"):
+        store.add_scores(1, [(period, "P638-1", True, 1)])
+
+
+def test_periods_on_both_sides_of_the_sealed_range_are_accepted(store: Store) -> None:
+    store.add_results(1, [(p, State.COMPLETE, (A, B)) for p in (END - 1, GAP_END + 1)])
+    assert [row[1] for row in rows(store, "result")] == [END - 1, END, GAP_END + 1]
+
+
+# 其他
+
+
+def test_a_failed_batch_leaves_nothing_behind(store: Store) -> None:
+    before = rows(store, "result")
+    with pytest.raises(StoreError):
+        store.add_results(1, [(END - 1, State.COMPLETE, (A, B)), (END + 1, State.COMPLETE, (A, B))])
+    assert rows(store, "result") == before
+
+
+def test_period_fingerprints_chain(tmp_path: Path) -> None:
+    def build(name: str, middle: int) -> list[tuple[object, ...]]:
+        store = Store(tmp_path / name, create=True)
+        store.add_periods("P638", [(END - 2, DAY, A), (END - 1, DAY, middle), (END, DAY, A)])
+        return store.db.execute("SELECT fingerprint FROM period ORDER BY period").fetchall()
+
+    first, second = build("first", A), build("second", B)
+    assert first[0] == second[0]
+    assert first[1] != second[1] and first[2] != second[2]
+    assert build("again", A) == first
+
+
+CHANGES: list[tuple[str, Callable[[Store], object]]] = [
+    ("已有內容不同的資料", lambda s: s.add_periods("P638", [(END, DAY, A)])),
+    ("不能從中間插入", lambda s: s.add_periods("P638", [(END - 2, DAY, A)])),
+]
+
+
+@pytest.mark.parametrize(("message", "change"), CHANGES)
+def test_periods_only_grow_at_the_end(
+    store: Store, message: str, change: Callable[[Store], object]
+) -> None:
+    before = rows(store, "period")
+    store.add_periods("P638", [(END, DAY, OUTCOME)])
+    with pytest.raises(StoreError, match=message):
+        change(store)
+    for sql in ("UPDATE period SET outcome=1", "DELETE FROM period"):
+        with pytest.raises(sqlite3.IntegrityError, match="期次資料不能"):
+            store.db.execute(sql)
+    assert rows(store, "period") == before
+
+
+def test_any_change_makes_a_new_version_and_one_is_active(store: Store) -> None:
+    assert store.add_version(1, "v1", "code", {}) == 1
+    others = [
+        store.add_version(1, "v1", "other code", {}),
+        store.add_version(1, "v1", "code", {"window": 5}),
+        store.add_version(1, "v1", "code", {}, seed=7),
+        store.add_version(1, "v1", "code", {}, parent=1),
+    ]
+    assert others == [2, 3, 4, 5]
+    for version in (1, 4):
+        store.activate(version)
+        assert store.db.execute("SELECT id FROM version WHERE active=1").fetchall() == [(version,)]
+    with pytest.raises(StoreError):
+        store.activate(9)
+    assert store.db.execute("SELECT id FROM version WHERE active=1").fetchall() == [(4,)]
+    with pytest.raises(sqlite3.IntegrityError, match="就是新版本"):
+        store.db.execute("UPDATE version SET seed=1 WHERE id=1")
+
+
+def test_group_count_is_part_of_the_strategy(store: Store) -> None:
+    assert store.add_strategy("P638", "alpha", 2) == 1
+    assert store.add_strategy("P638", "alpha", 3) == 2
+    assert store.add_strategy("T539", "alpha", 2) == 3
+    codes = store.db.execute("SELECT code FROM strategy ORDER BY id").fetchall()
+    assert codes == [("P-0001",), ("P-0002",), ("T-0001",)]
+    with pytest.raises(sqlite3.IntegrityError, match="不能修改"):
+        store.db.execute("UPDATE strategy SET groups=3 WHERE id=1")
+
+
+def test_creating_never_replaces_a_file_and_opening_checks_the_structure(
+    store: Store, tmp_path: Path
+) -> None:
+    with pytest.raises(FileExistsError):
+        Store(tmp_path / "store", create=True)
+    with pytest.raises(sqlite3.OperationalError):
+        Store(tmp_path / "missing")
+    assert len(rows(Store(tmp_path / "store"), "result")) == 1
+    assert "result_checked" in SCHEMA
+    store.db.execute("DROP TRIGGER result_checked")
+    with pytest.raises(StoreError, match="結構和目前的程式不同"):
+        Store(tmp_path / "store")

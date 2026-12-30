@@ -1,0 +1,319 @@
+"""正式資料庫：一個 SQLite 檔。擋錯的規則寫在資料庫裡，從哪裡寫入都一樣會被擋。
+
+擋下的錯誤：
+1. 同一版本、同一期存兩筆。內容相同就略過，內容不同就報錯，不覆蓋。
+2. 組合資料的長度和組數不符。
+3. 期號不存在，或計分用的規則不是那一期的規則。
+4. 保留期與空窗期的組合或成績。
+第 5 道（缺期不給名次）在 msa.ranking。
+"""
+
+import hashlib
+import json
+import sqlite3
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from msa import CATEGORIES
+from msa.chance import OUTCOMES
+from msa.groups import is_valid, unpack
+from msa.periods import BOUNDARIES, Phase
+from msa.rules import B649_WIDENED_AT, RULES, Groups
+
+
+class StoreError(Exception):
+    """資料庫拒絕寫入，或檔案和目前的程式不符。"""
+
+
+class State(StrEnum):
+    COMPLETE = "完成"
+    WARMUP = "暖機"
+    FAILED = "失敗"
+    CLOSED = "不出組合"
+
+
+def _listed(values: Iterable[str]) -> str:
+    return ",".join(f"'{value}'" for value in values)
+
+
+# 分段與規則由資料庫自己從期號算出，寫入的人無法填錯。
+_PHASE = " ".join(
+    f"WHEN category='{category}' THEN CASE"
+    f" WHEN period<={b.selection_end} THEN '{Phase.SELECTION}'"
+    f" WHEN period<={b.holdout_end} THEN '{Phase.HOLDOUT}'"
+    f" WHEN period<={b.gap_end} THEN '{Phase.GAP}' ELSE '{Phase.AFTER}' END"
+    for category, b in BOUNDARIES.items()
+)
+_FIRST = " OR ".join(f"(category='{c}' AND period>={b.first})" for c, b in BOUNDARIES.items())
+_RULE = f"WHEN category='B649' AND period>={B649_WIDENED_AT} THEN 'B649-2' ELSE category||'-1'"
+_TOTAL = " ".join(f"WHEN '{rule}' THEN {OUTCOMES[r.category]}" for rule, r in RULES.items())
+
+SCHEMA = {
+    "period": f"""CREATE TABLE period(
+  category TEXT NOT NULL CHECK(category IN ({_listed(CATEGORIES)})),
+  period INTEGER NOT NULL CHECK({_FIRST}),
+  date TEXT NOT NULL CHECK(date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+  outcome INTEGER NOT NULL CHECK(outcome>0),
+  fingerprint TEXT NOT NULL CHECK(length(fingerprint)=64),
+  phase TEXT NOT NULL GENERATED ALWAYS AS (CASE {_PHASE} END) STORED,
+  rule TEXT NOT NULL GENERATED ALWAYS AS (CASE {_RULE} END) STORED,
+  PRIMARY KEY(category,period)
+) STRICT, WITHOUT ROWID""",
+    "strategy": f"""CREATE TABLE strategy(
+  id INTEGER PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  category TEXT NOT NULL CHECK(category IN ({_listed(CATEGORIES)})),
+  name TEXT NOT NULL,
+  groups INTEGER NOT NULL CHECK(groups>0),
+  UNIQUE(category,name,groups)
+) STRICT""",
+    "version": """CREATE TABLE version(
+  id INTEGER PRIMARY KEY,
+  strategy INTEGER NOT NULL REFERENCES strategy(id),
+  label TEXT NOT NULL,
+  code TEXT NOT NULL,
+  parameters TEXT NOT NULL CHECK(json_valid(parameters)),
+  seed INTEGER,
+  parent INTEGER REFERENCES version(id),
+  fingerprint TEXT NOT NULL UNIQUE,
+  active INTEGER NOT NULL DEFAULT 0 CHECK(active IN (0,1))
+) STRICT""",
+    "version_active": "CREATE UNIQUE INDEX version_active ON version(strategy) WHERE active=1",
+    "result": f"""CREATE TABLE result(
+  version INTEGER NOT NULL REFERENCES version(id),
+  period INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ({_listed(State)})),
+  groups BLOB NOT NULL,
+  PRIMARY KEY(version,period)
+) STRICT, WITHOUT ROWID""",
+    "score": """CREATE TABLE score(
+  version INTEGER NOT NULL,
+  period INTEGER NOT NULL,
+  rule TEXT NOT NULL,
+  success INTEGER NOT NULL CHECK(success IN (0,1)),
+  ways INTEGER NOT NULL,
+  PRIMARY KEY(version,period),
+  FOREIGN KEY(version,period) REFERENCES result(version,period)
+) STRICT, WITHOUT ROWID""",
+    "period_fixed": """CREATE TRIGGER period_fixed BEFORE UPDATE ON period BEGIN
+  SELECT RAISE(ABORT,'期次資料不能直接修改');
+END""",
+    "period_kept": """CREATE TRIGGER period_kept BEFORE DELETE ON period BEGIN
+  SELECT RAISE(ABORT,'期次資料不能刪除');
+END""",
+    "period_once": """CREATE TRIGGER period_once BEFORE INSERT ON period
+WHEN EXISTS(SELECT 1 FROM period WHERE category=NEW.category AND period=NEW.period) BEGIN
+  SELECT CASE WHEN EXISTS(SELECT 1 FROM period WHERE category=NEW.category AND period=NEW.period
+    AND date=NEW.date AND outcome=NEW.outcome AND fingerprint=NEW.fingerprint)
+    THEN RAISE(IGNORE) ELSE RAISE(ABORT,'同一期已有內容不同的資料') END;
+END""",
+    "version_fixed": """CREATE TRIGGER version_fixed BEFORE UPDATE ON version
+WHEN (NEW.id,NEW.strategy,NEW.label,NEW.code,NEW.parameters,NEW.fingerprint)
+  IS NOT (OLD.id,OLD.strategy,OLD.label,OLD.code,OLD.parameters,OLD.fingerprint)
+  OR NEW.seed IS NOT OLD.seed OR NEW.parent IS NOT OLD.parent BEGIN
+  SELECT RAISE(ABORT,'策略版本不能修改，內容改變就是新版本');
+END""",
+    "strategy_fixed": """CREATE TRIGGER strategy_fixed BEFORE UPDATE ON strategy BEGIN
+  SELECT RAISE(ABORT,'策略的類別、名稱與組數不能修改');
+END""",
+    "result_checked": f"""CREATE TRIGGER result_checked BEFORE INSERT ON result BEGIN
+  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM version WHERE id=NEW.version)
+    THEN RAISE(ABORT,'沒有這個策略版本') END;
+  SELECT CASE (SELECT phase FROM period WHERE period=NEW.period AND category=
+      (SELECT s.category FROM version v JOIN strategy s ON s.id=v.strategy WHERE v.id=NEW.version))
+    WHEN '{Phase.HOLDOUT}' THEN RAISE(ABORT,'保留期的結果不能存放')
+    WHEN '{Phase.GAP}' THEN RAISE(ABORT,'空窗期的結果不能存放')
+    WHEN '{Phase.SELECTION}' THEN NULL
+    WHEN '{Phase.AFTER}' THEN NULL
+    ELSE RAISE(ABORT,'沒有這一期') END;
+  SELECT CASE WHEN length(NEW.groups)<>CASE WHEN NEW.state='{State.COMPLETE}' THEN
+      8*(SELECT s.groups FROM version v JOIN strategy s ON s.id=v.strategy WHERE v.id=NEW.version)
+      ELSE 0 END
+    THEN RAISE(ABORT,'組合資料的長度和組數不符') END;
+  SELECT CASE WHEN EXISTS(SELECT 1 FROM result WHERE version=NEW.version AND period=NEW.period)
+    THEN CASE WHEN EXISTS(SELECT 1 FROM result WHERE version=NEW.version AND period=NEW.period
+      AND state=NEW.state AND groups=NEW.groups)
+      THEN RAISE(IGNORE) ELSE RAISE(ABORT,'同一版本同一期已有內容不同的結果') END END;
+END""",
+    "result_fixed": """CREATE TRIGGER result_fixed BEFORE UPDATE ON result BEGIN
+  SELECT RAISE(ABORT,'結果不能覆蓋');
+END""",
+    "result_kept": """CREATE TRIGGER result_kept BEFORE DELETE ON result
+WHEN EXISTS(SELECT 1 FROM score WHERE version=OLD.version AND period=OLD.period) BEGIN
+  SELECT RAISE(ABORT,'要先刪除成績，才能刪除結果');
+END""",
+    "score_checked": f"""CREATE TRIGGER score_checked BEFORE INSERT ON score BEGIN
+  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM result
+      WHERE version=NEW.version AND period=NEW.period AND state='{State.COMPLETE}')
+    THEN RAISE(ABORT,'這一期沒有組合，不能計分') END;
+  SELECT CASE WHEN NEW.rule IS NOT (SELECT rule FROM period WHERE period=NEW.period AND category=
+      (SELECT s.category FROM version v JOIN strategy s ON s.id=v.strategy WHERE v.id=NEW.version))
+    THEN RAISE(ABORT,'計分規則不是這一期的規則') END;
+  SELECT CASE WHEN NEW.ways NOT BETWEEN 1 AND CASE NEW.rule {_TOTAL} END
+    THEN RAISE(ABORT,'精確期望值超出範圍') END;
+  SELECT CASE WHEN EXISTS(SELECT 1 FROM score WHERE version=NEW.version AND period=NEW.period)
+    THEN CASE WHEN EXISTS(SELECT 1 FROM score WHERE version=NEW.version AND period=NEW.period
+      AND rule=NEW.rule AND success=NEW.success AND ways=NEW.ways)
+      THEN RAISE(IGNORE) ELSE RAISE(ABORT,'同一版本同一期已有內容不同的成績') END END;
+END""",
+    "score_fixed": """CREATE TRIGGER score_fixed BEFORE UPDATE ON score BEGIN
+  SELECT RAISE(ABORT,'成績不能覆蓋');
+END""",
+}
+
+
+def encode(groups: Sequence[int]) -> bytes:
+    return np.array(groups, dtype="<u8").tobytes()
+
+
+def decode(blobs: Sequence[bytes], groups: int) -> Groups:
+    """每列一期、每欄一組。"""
+    return np.frombuffer(b"".join(blobs), dtype="<u8").reshape(len(blobs), groups)
+
+
+def _digest(*parts: object) -> str:
+    text = json.dumps(parts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+class Store:
+    def __init__(self, path: Path, *, create: bool = False) -> None:
+        """平常只開啟既有的檔案；create 只建立新檔，不會動到已經存在的檔案。"""
+        if create:
+            path.touch(exist_ok=False)
+        self.db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)
+        self.db.isolation_level = None
+        self.db.execute("PRAGMA foreign_keys=ON")
+        if create:
+            with self.writing():
+                for statement in SCHEMA.values():
+                    self.db.execute(statement)
+        found = dict(self.db.execute("SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL"))
+        if found != SCHEMA:
+            self.db.close()
+            raise StoreError("資料庫的結構和目前的程式不同，先停下來確認")
+
+    def close(self) -> None:
+        self.db.close()
+
+    @contextmanager
+    def writing(self) -> Iterator[None]:
+        """一批寫入：全部成功才算數，中途出錯就全部取消。"""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException as error:
+            self.db.execute("ROLLBACK")
+            if isinstance(error, sqlite3.IntegrityError):
+                raise StoreError(str(error)) from error
+            raise
+        self.db.execute("COMMIT")
+
+    def add_periods(self, category: str, periods: Iterable[tuple[int, str, int]]) -> None:
+        """依序加入（期號、日期、實際結果）。每期的指紋都接著前一期的指紋算。"""
+        with self.writing():
+            for period, date, outcome in periods:
+                previous = self.db.execute(
+                    "SELECT fingerprint FROM period WHERE category=? AND period<? "
+                    "ORDER BY period DESC LIMIT 1",
+                    (category, period),
+                ).fetchone()
+                later = self.db.execute(
+                    "SELECT 1 FROM period WHERE category=? AND period>? AND NOT EXISTS"
+                    "(SELECT 1 FROM period WHERE category=? AND period=?)",
+                    (category, period, category, period),
+                ).fetchone()
+                if later:
+                    raise StoreError(f"{category} 第 {period} 期之後已有資料，不能從中間插入")
+                fingerprint = _digest(
+                    previous[0] if previous else "", category, period, date, outcome
+                )
+                self.db.execute(
+                    "INSERT INTO period(category,period,date,outcome,fingerprint) "
+                    "VALUES(?,?,?,?,?)",
+                    (category, period, date, outcome, fingerprint),
+                )
+
+    def add_strategy(self, category: str, name: str, groups: int) -> int:
+        """已經有就回傳原本的編號。組數不同就是不同的策略。"""
+        with self.writing():
+            found = self.db.execute(
+                "SELECT id FROM strategy WHERE category=? AND name=? AND groups=?",
+                (category, name, groups),
+            ).fetchone()
+            if found:
+                return int(found[0])
+            (count,) = self.db.execute(
+                "SELECT count(*) FROM strategy WHERE category=?", (category,)
+            ).fetchone()
+            row = self.db.execute(
+                "INSERT INTO strategy(code,category,name,groups) VALUES(?,?,?,?) RETURNING id",
+                (f"{category[0]}-{count + 1:04d}", category, name, groups),
+            ).fetchone()
+            return int(row[0])
+
+    def add_version(
+        self, strategy: int, label: str, code: str, parameters: Mapping[str, Any],
+        *, seed: int | None = None, parent: int | None = None,
+    ) -> int:  # fmt: skip
+        """程式指紋、參數、種子、母策略版本，任何一項改變就是新版本。新版本要另外啟用。"""
+        text = json.dumps(parameters, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        fingerprint = _digest(strategy, label, code, text, seed, parent)
+        with self.writing():
+            found = self.db.execute(
+                "SELECT id FROM version WHERE fingerprint=?", (fingerprint,)
+            ).fetchone()
+            if found:
+                return int(found[0])
+            row = self.db.execute(
+                "INSERT INTO version(strategy,label,code,parameters,seed,parent,fingerprint) "
+                "VALUES(?,?,?,?,?,?,?) RETURNING id",
+                (strategy, label, code, text, seed, parent, fingerprint),
+            ).fetchone()
+            return int(row[0])
+
+    def activate(self, version: int) -> None:
+        with self.writing():
+            self.db.execute(
+                "UPDATE version SET active=0 WHERE active=1 AND id<>? AND strategy="
+                "(SELECT strategy FROM version WHERE id=?)",
+                (version, version),
+            )
+            changed = self.db.execute("UPDATE version SET active=1 WHERE id=?", (version,))
+            if changed.rowcount != 1:
+                raise StoreError("沒有這個策略版本")
+
+    def add_results(
+        self, version: int, results: Iterable[tuple[int, State, Sequence[int]]]
+    ) -> None:
+        """寫入（期號、狀態、組合）。只有狀態是「完成」才有組合。"""
+        found = self.db.execute(
+            "SELECT s.category FROM version v JOIN strategy s ON s.id=v.strategy WHERE v.id=?",
+            (version,),
+        ).fetchone()
+        if not found:
+            raise StoreError("沒有這個策略版本")
+        category = found[0]
+        checked: set[int] = set()
+        with self.writing():
+            for period, state, groups in results:
+                for group in set(groups) - checked:
+                    if not is_valid(category, group):
+                        raise StoreError(f"第 {period} 期有不合規則的組合：{unpack(group)}")
+                    checked.add(group)
+                self.db.execute(
+                    "INSERT INTO result VALUES(?,?,?,?)", (version, period, state, encode(groups))
+                )
+
+    def add_scores(self, version: int, scores: Iterable[tuple[int, str, bool, int]]) -> None:
+        """寫入（期號、規則、是否達標、精確期望值的分子）。"""
+        with self.writing():
+            self.db.executemany(
+                "INSERT INTO score VALUES(?,?,?,?,?)",
+                ((version, p, rule, int(success), ways) for p, rule, success, ways in scores),
+            )

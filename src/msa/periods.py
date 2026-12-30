@@ -22,6 +22,7 @@ class Boundaries(NamedTuple):
     gap_end: int
 
 
+# 資料庫的 period 表也依這些數字分段。換保留期時，資料庫要一起重建那張表。
 BOUNDARIES = {
     "B649": Boundaries(96000001, 115000011, 115000111, 115000112),
     "P638": Boundaries(97000001, 114000065, 115000061, 115000098),
