@@ -172,6 +172,22 @@ def working(purpose: str) -> Iterator[Path]:
         shutil.rmtree(folder)
 
 
+def work_states() -> dict[str, bool]:
+    """留有暫存資料夾的工作，以及現在是不是正在執行。沒有在執行就是中斷了，等待接續。"""
+    states: dict[str, bool] = {}
+    for purpose in WORK:
+        try:
+            with (MAIN / "work" / purpose / "lock").open() as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    states[purpose] = False
+                except OSError:
+                    states[purpose] = True
+        except FileNotFoundError:
+            continue
+    return states
+
+
 def publish(finished: Path) -> None:
     """把核對過的資料庫放到正式位置。已經有正式資料庫時拒絕，不覆蓋。"""
     DATABASE.parent.mkdir(exist_ok=True)
