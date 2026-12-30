@@ -43,7 +43,7 @@ _sources: tuple[LegacyDatabase, ConvertedDatabase]
 
 def _start_worker(source: Path, draft: Path) -> None:
     global _sources
-    signal.signal(signal.SIGINT, signal.SIG_IGN)  # 由主程序決定何時停止
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # 按 Ctrl+C 時立刻結束，不印錯誤
     _sources = (LegacyDatabase(source), ConvertedDatabase(Store(draft)))
 
 

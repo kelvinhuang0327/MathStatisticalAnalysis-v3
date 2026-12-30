@@ -1,3 +1,9 @@
+import contextlib
+import os
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -138,3 +144,44 @@ def test_periods_outside_the_selection_phase_are_refused(source: Path) -> None:
     store.add_periods("B649", [(115000012, "2026-02-10", outcome)])
     with pytest.raises(migrate.MigrationError, match="挑選期以外的期次 1"):
         migrate._check_draft(store)
+
+
+def test_ctrl_c_stops_quickly_and_quietly(tmp_path: Path) -> None:
+    """真的開一個程序送出兩次停止訊號，和在終端機按 Ctrl+C 時相同。"""
+    script = tmp_path / "slow.py"
+    script.write_text(
+        "import sys,time\n"
+        "from pathlib import Path\n"
+        "from msa import cli\n"
+        "from msa.legacy import convert\n"
+        "def slow(key):\n"
+        "    time.sleep(60)\n"
+        "def migrate(source):\n"
+        "    convert._start_worker = print_nothing\n"
+        "    convert._prepare_in_worker = slow\n"
+        "    work = convert._prepare_all(source, list(range(20)), {}, 2)\n"
+        "    print('ready', flush=True)\n"
+        "    next(work)\n"
+        "def print_nothing(*_):\n"
+        "    import signal\n"
+        "    signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
+        "if __name__ == '__main__':\n"
+        "    cli.migrate = migrate\n"
+        "    sys.exit(cli.convert(Path('x')))\n",
+        encoding="utf-8",
+    )
+    with subprocess.Popen(
+        [sys.executable, str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, start_new_session=True,
+    ) as process:  # fmt: skip
+        assert process.stdout and process.stdout.readline() == "ready\n"
+        time.sleep(1.5)
+        started = time.monotonic()
+        os.killpg(process.pid, signal.SIGINT)
+        time.sleep(0.02)
+        with contextlib.suppress(ProcessLookupError, PermissionError):  # 可能已經結束
+            os.killpg(process.pid, signal.SIGINT)
+        _, errors = process.communicate(timeout=20)
+    assert errors == "已停止。重新執行同一個指令會接續。\n"
+    assert process.returncode == 130
+    assert time.monotonic() - started < 10

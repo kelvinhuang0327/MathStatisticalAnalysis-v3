@@ -1,6 +1,7 @@
 """唯一的指令入口。新功能加在 `msa run` 裡，不另外新增工具。"""
 
 import argparse
+import signal
 import socket
 import sys
 import threading
@@ -61,7 +62,13 @@ def run(port: int, open_browser: bool) -> int:
     return 0
 
 
+def _stop_once(*_: object) -> None:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # 收尾時再收到一次，也不會打斷
+    raise KeyboardInterrupt
+
+
 def convert(source: Path) -> int:
+    before = signal.signal(signal.SIGINT, _stop_once)
     try:
         migrate(source)
     except (PlaceError, MigrationError, BaselineError, StoreError) as error:
@@ -70,6 +77,8 @@ def convert(source: Path) -> int:
     except KeyboardInterrupt:
         print("已停止。重新執行同一個指令會接續。", file=sys.stderr)
         return 130
+    finally:
+        signal.signal(signal.SIGINT, before)
     return 0
 
 

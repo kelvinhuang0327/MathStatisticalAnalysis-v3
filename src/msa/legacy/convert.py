@@ -54,7 +54,7 @@ _worker: tuple[LegacyDatabase, Periods, KnownShapes]
 
 def _start_worker(path: Path, periods: Periods) -> None:
     global _worker
-    signal.signal(signal.SIGINT, signal.SIG_IGN)  # 由主程序決定何時停止
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # 按 Ctrl+C 時立刻結束，不印錯誤
     _worker = (LegacyDatabase(path), periods, {})
 
 
@@ -67,13 +67,16 @@ def _prepare_all(
     path: Path, keys: Sequence[Key], periods: Periods, workers: int
 ) -> Iterator[Prepared]:
     """依 keys 的順序交出結果，策略代號才會每次都相同。先算好的數量有上限，不會占滿記憶體。"""
-    with ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(path, periods)) as pool:
+    pool = ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(path, periods))
+    try:
         waiting = [pool.submit(_prepare_in_worker, key) for key in keys[:MAX_WAITING]]
         for key in keys[MAX_WAITING:]:
             yield waiting.pop(0).result()
             waiting.append(pool.submit(_prepare_in_worker, key))
         for task in waiting:
             yield task.result()
+    finally:
+        pool.shutdown(cancel_futures=True)
 
 
 def _version_of(store: Store, key: Key) -> int | None:
