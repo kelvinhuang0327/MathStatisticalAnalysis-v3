@@ -1,0 +1,253 @@
+import random
+from collections.abc import Callable, Sequence
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+import reference
+from msa.chance import OUTCOMES
+from msa.groups import pack, pack_outcome
+from msa.periods import BOUNDARIES
+from msa.ranking import Ranking, RankingError, Row, Window, rank
+from msa.scoring import score_version
+from msa.store import State, Store
+
+DAY = "2026-01-01"
+WIN, WIN_TOO = pack("T539", [1, 2, 30, 31, 32]), pack("T539", [1, 2, 33, 34, 35])
+LOSE = pack("T539", [20, 21, 22, 23, 24])
+END, HOLDOUT_END, GAP_END = BOUNDARIES["T539"][1:]
+PERIODS = list(range(END - 49, END + 1))
+type Results = Sequence[tuple[State, tuple[int, ...]]]
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Store:
+    """T539 剛好 50 期，每期的實際結果都是 1 到 5。"""
+    store = Store(tmp_path / "store", create=True)
+    outcome = pack_outcome("T539", [1, 2, 3, 4, 5])
+    store.add_periods("T539", [(period, DAY, outcome) for period in PERIODS])
+    return store
+
+
+def add(store: Store, name: str, results: Results, groups: int = 1) -> int:
+    version = store.add_version(store.add_strategy("T539", name, groups), "v1", "code", {})
+    store.activate(version)
+    store.add_results(
+        version, [(p, state, g) for p, (state, g) in zip(PERIODS, results, strict=False)]
+    )
+    score_version(store, version)
+    return version
+
+
+def wins(count: int, group: int = WIN, total: int = 50) -> Results:
+    return [(State.COMPLETE, (group if i < count else LOSE,)) for i in range(total)]
+
+
+def ranked(store: Store, groups: int = 1, window: Window = Window.RECENT_50) -> dict[str, Row]:
+    return {row.name: row for row in rank(store, "T539", groups, window).rows}
+
+
+def test_more_successes_rank_first(store: Store) -> None:
+    add(store, "low", wins(5))
+    add(store, "high", wins(20))
+    result = rank(store, "T539", 1, Window.RECENT_50)
+    assert [(row.name, row.rank, row.successes) for row in result.rows] == [
+        ("high", 1, 20),
+        ("low", 2, 5),
+    ]
+    row = result.rows[0]
+    expected = Fraction(reference.SINGLE["T539-1"], reference.outcomes("T539"))
+    assert (row.rate, row.evaluated, row.missing) == (Fraction(20, 50), 50, 0)
+    assert result.baseline == row.expected == expected
+    assert row.structure_gain == 0
+    assert row.difference == row.prediction_gain == Fraction(20, 50) - expected
+
+
+def test_gains_split_the_difference(store: Store) -> None:
+    """兩組號碼分開時，精確期望高於隨機；完全重複時則低於隨機。"""
+    add(store, "apart", [(State.COMPLETE, (WIN, LOSE))] * 50, groups=2)
+    add(store, "repeated", [(State.COMPLETE, (LOSE, LOSE))] * 50, groups=2)
+    for name, packed in {"apart": (WIN, LOSE), "repeated": (LOSE, LOSE)}.items():
+        row = ranked(store, 2)[name]
+        plain = [(tuple(n + 1 for n in range(39) if g >> n & 1), None) for g in packed]
+        ways = reference.count("T539", plain)["T539-1"]
+        baseline = reference.random_baseline(["T539-1"], 2)
+        assert row.expected == Fraction(ways, reference.outcomes("T539"))
+        assert row.structure_gain == row.expected - baseline
+        assert row.prediction_gain == row.rate - row.expected
+        assert row.difference == row.structure_gain + row.prediction_gain
+        assert (row.structure_gain > 0) == (name == "apart")
+
+
+# 第 5 道：缺期不給名次，並說明原因
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (lambda r: r[:47], "期數不足 47 / 50（沒有結果 3 期）"),
+        (lambda r: [(State.WARMUP, ())] * 23 + r[23:], "期數不足 27 / 50（暖機 23 期）"),
+        (lambda r: [*r[:25], (State.FAILED, ()), *r[26:]], "期數不足 49 / 50（失敗 1 期）"),
+        (lambda r: [*r[:25], (State.CLOSED, ()), *r[26:]], "期數不足 49 / 50（不出組合 1 期）"),
+    ],
+)
+def test_missing_periods_mean_no_rank(
+    store: Store, change: Callable[[list[object]], Results], reason: str
+) -> None:
+    """命中率再高，缺期就沒有名次；其他策略的名次也不受影響。"""
+    add(store, "first", wins(20))
+    add(store, "second", wins(10))
+    add(store, "short", change(list(wins(50))))
+    rows = ranked(store)
+    short = rows["short"]
+    assert (short.rank, short.reason) == (None, reason)
+    assert (short.rate, short.successes, short.prediction_gain) == (None, None, None)
+    assert short.evaluated + short.missing == 50
+    assert (rows["first"].rank, rows["second"].rank) == (1, 2)
+
+
+def test_a_missing_middle_period_means_no_rank(store: Store) -> None:
+    add(store, "first", wins(20))
+    add(store, "second", wins(10))
+    version = store.add_version(store.add_strategy("T539", "hole", 1), "v1", "code", {})
+    store.activate(version)
+    complete = zip(PERIODS, wins(50), strict=True)
+    store.add_results(version, [(p, s, g) for p, (s, g) in complete if p != PERIODS[30]])
+    assert ranked(store)["hole"].reason == "期數不足 0 / 50（尚未計分 49 期、沒有結果 1 期）"
+    score_version(store, version)
+    assert ranked(store)["hole"].reason == "期數不足 49 / 50（沒有結果 1 期）"
+
+
+def test_ties_share_a_rank_and_identical_groups_are_pointed_out(store: Store) -> None:
+    add(store, "best", wins(9))
+    add(store, "tied", wins(7))
+    add(store, "tied-too", wins(7, WIN_TOO))
+    add(store, "copy", wins(7))
+    add(store, "last", wins(3))
+    rows = ranked(store)
+    assert {name: row.rank for name, row in rows.items()} == {
+        "best": 1, "tied": 2, "tied-too": 2, "copy": 2, "last": 4,
+    }  # fmt: skip
+    assert {name for name, row in rows.items() if row.same_as} == {"copy"}
+    assert rows["copy"].same_as == rows["tied"].code
+
+
+def test_one_strategy_alone_gets_no_first_place(store: Store) -> None:
+    add(store, "alone", wins(9))
+    assert (ranked(store)["alone"].rank, ranked(store)["alone"].rate) == (None, Fraction(9, 50))
+    add(store, "copy", wins(9))
+    rows = ranked(store)
+    assert [rows["alone"].rank, rows["copy"].rank] == [None, None]
+    assert rows["copy"].same_as == rows["alone"].code
+    assert "沒有比較對象" in (rows["copy"].reason or "")
+
+
+def test_group_counts_are_never_mixed(store: Store) -> None:
+    add(store, "alpha", wins(9))
+    add(store, "beta", wins(8))
+    add(store, "alpha", [(State.COMPLETE, (WIN, WIN_TOO))] * 50, groups=2)
+    assert set(ranked(store)) == {"alpha", "beta"}
+    assert [row.successes for row in rank(store, "T539", 2, Window.RECENT_50).rows] == [50]
+
+
+def test_only_the_active_version_is_ranked(store: Store) -> None:
+    old = add(store, "alpha", wins(9))
+    add(store, "beta", wins(8))
+    new = store.add_version(store.add_strategy("T539", "alpha", 1), "v2", "code", {})
+    store.add_results(new, [(p, s, g) for p, (s, g) in zip(PERIODS, wins(3), strict=True)])
+    score_version(store, new)
+    assert ranked(store)["alpha"].successes == 9
+    store.activate(new)
+    assert ranked(store)["alpha"].successes == 3
+    store.activate(old)
+    assert ranked(store)["alpha"].successes == 9
+
+
+def test_later_periods_never_change_the_ranking(store: Store) -> None:
+    version = add(store, "alpha", wins(9))
+    add(store, "beta", wins(8))
+    before = rank(store, "T539", 1, Window.RECENT_50)
+    outcome = pack_outcome("T539", [1, 2, 3, 4, 5])
+    later = [END + 1, HOLDOUT_END, HOLDOUT_END + 1, GAP_END, GAP_END + 1]
+    store.add_periods("T539", [(period, DAY, outcome) for period in later])
+    store.add_results(version, [(GAP_END + 1, State.COMPLETE, (WIN,))])
+    score_version(store, version)
+    assert rank(store, "T539", 1, Window.RECENT_50) == before
+
+
+def test_a_window_is_the_most_recent_part(tmp_path: Path) -> None:
+    store = Store(tmp_path / "store", create=True)
+    outcome = pack_outcome("T539", [1, 2, 3, 4, 5])
+    numbers = list(range(END - 59, END + 1))
+    store.add_periods("T539", [(period, DAY, outcome) for period in numbers])
+    for name, count in (("early", 10), ("early-more", 12)):  # 達標都集中在最早的期數
+        version = store.add_version(store.add_strategy("T539", name, 1), "v1", "code", {})
+        store.activate(version)
+        results = zip(numbers, wins(count, total=60), strict=True)
+        store.add_results(version, [(p, state, groups) for p, (state, groups) in results])
+        score_version(store, version)
+    result = rank(store, "T539", 1, Window.RECENT_50)
+    assert result.periods == tuple(numbers[-50:])
+    assert [row.successes for row in result.rows] == [2, 0]
+
+
+def test_full_window_skips_the_warmup(tmp_path: Path) -> None:
+    store = Store(tmp_path / "store", create=True)
+    outcome = pack_outcome("T539", [1, 2, 3, 4, 5])
+    numbers = list(range(END - 151, END + 1))
+    store.add_periods("T539", [(period, DAY, outcome) for period in numbers])
+    assert rank(store, "T539", 1, Window.FULL).periods == (END - 1, END)
+
+
+def test_too_few_periods_means_no_ranking_at_all(store: Store) -> None:
+    with pytest.raises(RankingError, match="只有 50 期"):
+        rank(store, "T539", 1, Window.RECENT_300)
+    for category, count in (("T539", 50), ("B649", 0)):
+        with pytest.raises(RankingError, match=f"只有 {count} 期"):
+            rank(store, category, 1, Window.FULL)
+
+
+def test_baseline_follows_the_rule_of_each_period(tmp_path: Path) -> None:
+    """期間跨過 B649 規則變更：基準要逐期計算再平均，和獨立程式相同。"""
+    store = Store(tmp_path / "store", create=True)
+    outcome = pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)
+    numbers = range(103000081 - 20, 103000081 + 30)
+    store.add_periods("B649", [(period, DAY, outcome) for period in numbers])
+    # 只中 2 個加上另外的號碼：舊規則不算達標，新規則才算。
+    group = pack("B649", [1, 2, 7, 40, 41, 42])
+    version = store.add_version(store.add_strategy("B649", "alpha", 1), "v1", "code", {})
+    store.activate(version)
+    store.add_results(version, [(period, State.COMPLETE, (group,)) for period in numbers])
+    score_version(store, version)
+
+    result: Ranking = rank(store, "B649", 1, Window.RECENT_50)
+    rules = ["B649-1"] * 20 + ["B649-2"] * 30
+    assert result.baseline == reference.random_baseline(rules, 1)
+    (row,) = result.rows
+    assert row.successes == 30
+    assert row.expected == result.baseline  # 只有一組時，沒有排法可言
+    for groups in (5, 360):
+        assert rank(store, "B649", groups, Window.RECENT_50).baseline == (
+            reference.random_baseline(rules, groups)
+        )
+
+
+def test_random_strategies_average_out_to_the_baseline(tmp_path: Path) -> None:
+    """100 個隨機策略：平均差值、結構增益與預測增益都接近 0。"""
+    pick = random.Random(20261230)
+    store = Store(tmp_path / "store", create=True)
+    store.add_periods(
+        "T539", [(p, DAY, pack_outcome("T539", pick.sample(range(1, 40), 5))) for p in PERIODS]
+    )
+    for number in range(100):
+        results = [
+            (State.COMPLETE, tuple(pack("T539", pick.sample(range(1, 40), 5)) for _ in range(2)))
+            for _ in PERIODS
+        ]
+        add(store, f"random-{number}", results, groups=2)
+    rows = rank(store, "T539", 2, Window.RECENT_50).rows
+    assert len(rows) == 100 and all(row.rank for row in rows)
+    assert abs(sum(row.structure_gain for row in rows) / 100) < 0.001
+    assert abs(sum(row.prediction_gain for row in rows) / 100) < 0.02
+    assert OUTCOMES["T539"] == reference.outcomes("T539")

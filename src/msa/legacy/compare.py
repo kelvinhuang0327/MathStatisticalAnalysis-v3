@@ -1,0 +1,87 @@
+"""新舊結果比對：策略、期數、每一組的內容與順序、命中結果，全部要相同。"""
+
+from collections import Counter
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
+from typing import NamedTuple
+
+from msa import CATEGORIES
+from msa.legacy.records import ConflictError, Key, Record, Source
+
+
+class Difference(NamedTuple):
+    kind: str
+    key: Key | str
+    period: int | None = None
+    detail: str = ""
+
+
+@dataclass
+class Report:
+    strategies: int = 0
+    periods: int = 0
+    groups: int = 0
+    differences: list[Difference] = field(default_factory=list)
+
+    @property
+    def same(self) -> bool:
+        """什麼都沒比到不算相同。"""
+        return self.groups > 0 and not self.differences
+
+    def kinds(self) -> dict[str, int]:
+        return dict(Counter(d.kind for d in self.differences))
+
+
+def compare_records(key: Key, period: int, old: Record, new: Record) -> Iterator[Difference]:
+    if old.state != new.state:
+        yield Difference("狀態不同", key, period, f"{old.state} → {new.state}")
+    if len(old.groups) != len(new.groups):
+        yield Difference("組數不同", key, period, f"{len(old.groups)} → {len(new.groups)}")
+        return
+    if old.groups != new.groups:
+        moved = sorted(old.groups) == sorted(new.groups)
+        places = [
+            i for i, (a, b) in enumerate(zip(old.groups, new.groups, strict=True), 1) if a != b
+        ]
+        yield Difference("順序不同" if moved else "組合不同", key, period, f"第 {places} 組")
+        return
+    if old.marks != new.marks:
+        yield Difference("命中不同", key, period)
+
+
+def compare(old: Source, new: Source, keys: Iterable[Key] | None = None) -> Report:
+    """比對兩邊。指定 keys 時只比這些策略，否則連策略清單也要相同。"""
+    report = Report()
+    if keys is None:
+        ours, theirs = set(old.strategies()), set(new.strategies())
+        report.differences += [Difference("少了策略", k) for k in sorted(ours - theirs)]
+        report.differences += [Difference("多了策略", k) for k in sorted(theirs - ours)]
+        chosen = sorted(ours & theirs)
+    else:
+        chosen = sorted(set(keys))
+
+    for category in sorted({k.category for k in chosen} & set(CATEGORIES)):
+        a, b = old.outcomes(category), new.outcomes(category)
+        report.differences += [
+            Difference("實際結果不同", category, p) for p in sorted(a.keys() | b.keys())
+            if a.get(p) != b.get(p)
+        ]  # fmt: skip
+
+    for key in chosen:
+        try:
+            a_results, b_results = old.results(key), new.results(key)
+        except ConflictError as error:
+            report.differences.append(Difference("重複但內容不同", key, detail=str(error)))
+            continue
+        report.strategies += 1
+        for period in sorted(a_results.keys() | b_results.keys()):
+            a_record, b_record = a_results.get(period), b_results.get(period)
+            if a_record is None:
+                report.differences.append(Difference("多了期數", key, period))
+            elif b_record is None:
+                report.differences.append(Difference("少了期數", key, period))
+            else:
+                report.periods += 1
+                report.groups += len(a_record.groups)
+                report.differences += compare_records(key, period, a_record, b_record)
+    return report
