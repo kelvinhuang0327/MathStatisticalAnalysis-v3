@@ -10,7 +10,7 @@ from functools import cache
 from msa.groups import SHAPES, pack
 from msa.periods import Phase, phase
 from msa.strategies.base import Draw, InsufficientHistory, Numbers, Target
-from msa.strategies.catalog import ENTRIES, KEEP_IF_EQUAL, NEWEST_FIRST
+from msa.strategies.catalog import ENTRIES, KEEP_IF_EQUAL, NEWEST_FIRST, PRESERVE_NUMBERS
 from msa.strategies.methods import Layout, Method, SourceOrder
 
 LAYOUT = "_layout"
@@ -108,7 +108,7 @@ def _method(category: str, name: str) -> Method:
     if name.endswith(LAYOUT):
         parent = name.removesuffix(LAYOUT)
         keep = parent.removesuffix(SOURCE_ORDER) in KEEP_IF_EQUAL
-        return Layout(_method(category, parent), keep)
+        return Layout(_method(category, parent), keep, parent in PRESERVE_NUMBERS)
     if name.endswith(SOURCE_ORDER):
         parent = name.removesuffix(SOURCE_ORDER)
         return SourceOrder(_method(category, parent), parent in NEWEST_FIRST)

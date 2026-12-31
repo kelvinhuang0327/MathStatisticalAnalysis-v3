@@ -315,6 +315,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "legacy_biglotto__optimized_ensemble__e05e0fde22d7": Adapter(
             "b649.wave4:BigLottoOptimizedEnsembleAdapter"
         ),
+        "legacy_biglotto__optimized_ensemble__e05e0fde22d7__source_parity_v1": Adapter(
+            "b649.spr4_source_parity:BigLottoOptimizedEnsembleSourceParityAdapter"
+        ),
         "legacy_biglotto__orthogonal_2bet_optimizer__aa51b0e5e4a4": Adapter(
             "b649.orthogonal_2bet:BigLottoOrthogonal2BetAdapter"
         ),
@@ -641,6 +644,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "lag_reversion_2bet": Formula(
             "p638.wave2:_lag_reversion_tickets", groups=2, min_history=30
         ),
+        "lag_reversion_2bet__source_parity_v1": Formula(
+            "p638.spr4_source_parity:_lag", groups=2, min_history=30
+        ),
         "midfreq_fourier_2bet": Formula(
             "shared.p638_wave1:_midfreq_fourier_tickets", groups=2, min_history=30
         ),
@@ -654,6 +660,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
             "p638.source_fft:_midfreq_fourier_mk_source_fft_tickets", groups=3, min_history=30
         ),
         "power_apriori_2bet": Formula("p638.wave2:_apriori_tickets", groups=2, min_history=30),
+        "power_apriori_2bet__source_parity_v1": Formula(
+            "p638.spr4_source_parity:_apriori", groups=2, min_history=30
+        ),
         "power_apriori_ext_4bet": Formula(
             "p638.wave2:_apriori_ext_4bet_tickets", groups=4, min_history=50
         ),
@@ -738,6 +747,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "power_biglotto_mwsc_3bet": Formula(
             "shared.portable_wave5:_mwsc_3bet", groups=3, min_history=30
         ),
+        "power_biglotto_mwsc_3bet__source_parity_v1": Formula(
+            "shared.spr4_mwsc:source_mwsc_3bet", groups=3, min_history=30
+        ),
         "power_biglotto_optimized_ensemble_1bet": Formula(
             "shared.portable_wave4:_optimized_ensemble", groups=1, min_history=30
         ),
@@ -817,10 +829,22 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "power_fourier_rhythm_2bet": Formula(
             "shared.p638_wave1:_power_fourier_rhythm_tickets", groups=2, min_history=100
         ),
+        "power_fourier_rhythm_2bet__source_parity_v1": Formula(
+            "p638.spr4_source_parity:_fourier_rhythm", groups=2, min_history=100
+        ),
         "power_lead_lag_2bet": Formula("p638.wave2:_lead_lag_tickets", groups=2, min_history=30),
+        "power_lead_lag_2bet__source_parity_v1": Formula(
+            "p638.spr4_source_parity:_lead", groups=2, min_history=30
+        ),
         "power_momentum_2bet": Formula("p638.wave2:_momentum_tickets", groups=2, min_history=30),
+        "power_momentum_2bet__source_parity_v1": Formula(
+            "p638.spr4_source_parity:_momentum", groups=2, min_history=30
+        ),
         "power_orthogonal_5bet": Formula(
             "shared.p638_wave1:_power_orthogonal_tickets", groups=5, min_history=30
+        ),
+        "power_orthogonal_5bet__source_parity_v1": Formula(
+            "p638.spr4_source_parity:_orthogonal", groups=5, min_history=30
         ),
         "power_precision_3bet": Formula(
             "shared.p638_wave1:_power_precision_tickets", groups=3, min_history=30
@@ -1017,6 +1041,9 @@ ENTRIES: dict[str, dict[str, Method]] = {
         "t539_biglotto_mwsc_3bet": Formula(
             "shared.portable_wave5:_mwsc_3bet", groups=3, min_history=1
         ),
+        "t539_biglotto_mwsc_3bet__source_parity_v1": Formula(
+            "shared.spr4_mwsc:source_mwsc_3bet", groups=3, min_history=10
+        ),
         "t539_biglotto_optimized_ensemble_1bet": Formula(
             "shared.portable_wave4:_optimized_ensemble", groups=1, min_history=1
         ),
@@ -1121,6 +1148,18 @@ KEEP_IF_EQUAL = {
     "legacy_biglotto__covering_strategy_research__214ecc206fc9",
 }
 
+# 結構版只重排母策略原有號碼的策略（P638 的第二區維持不變），不換成已知最好的排法。
+PRESERVE_NUMBERS = {
+    "lag_reversion_2bet__source_parity_v1",
+    "power_apriori_2bet__source_parity_v1",
+    "power_biglotto_mwsc_3bet__source_parity_v1",
+    "power_fourier_rhythm_2bet__source_parity_v1",
+    "power_lead_lag_2bet__source_parity_v1",
+    "power_momentum_2bet__source_parity_v1",
+    "power_orthogonal_5bet__source_parity_v1",
+    "t539_biglotto_mwsc_3bet__source_parity_v1",
+}
+
 # 舊系統登記過、還沒有結果的策略。資料庫裡沒有的話，補算時會先登記並啟用。
 ADDED: dict[str, tuple[str, ...]] = {
     "B649": (
@@ -1138,6 +1177,8 @@ ADDED: dict[str, tuple[str, ...]] = {
         "legacy_biglotto__frontend_auto_optimize_strategy__a121d28125c6__source_parity_v1_layout",
         "legacy_biglotto__frontend_unified_ensemble_combined__8f1183a9d8a7__source_parity_v1",
         "legacy_biglotto__frontend_unified_ensemble_combined__8f1183a9d8a7__source_parity_v1_layout",
+        "legacy_biglotto__optimized_ensemble__e05e0fde22d7__source_parity_v1",
+        "legacy_biglotto__optimized_ensemble__e05e0fde22d7__source_parity_v1_layout",
         "research_biglotto_eh03_k5_saved_portfolio_gate_v1",
         "research_biglotto_eh06_k5_event_kernel_gate_v1",
         "research_biglotto_eh07_k5_nvar_gate_v1",
@@ -1182,6 +1223,10 @@ ADDED: dict[str, tuple[str, ...]] = {
         "research_k5_switch_r9_orthogonal_quick_251_layout",
     ),
     "P638": (
+        "lag_reversion_2bet__source_parity_v1",
+        "lag_reversion_2bet__source_parity_v1_layout",
+        "power_apriori_2bet__source_parity_v1",
+        "power_apriori_2bet__source_parity_v1_layout",
         "power_biglotto_asm_3bet__source_v1",
         "power_biglotto_asm_3bet__source_v1_layout",
         "power_biglotto_auto_optimizer_alpha_25bet__source_v1",
@@ -1213,6 +1258,8 @@ ADDED: dict[str, tuple[str, ...]] = {
         "power_biglotto_hpsb_1bet__source_v1",
         "power_biglotto_moderate_rank_1bet",
         "power_biglotto_mwsc_3bet",
+        "power_biglotto_mwsc_3bet__source_parity_v1",
+        "power_biglotto_mwsc_3bet__source_parity_v1_layout",
         "power_biglotto_optimized_ensemble_1bet",
         "power_biglotto_p0_echo_2bet",
         "power_biglotto_pure_cold_1bet",
@@ -1238,6 +1285,14 @@ ADDED: dict[str, tuple[str, ...]] = {
         "power_biglotto_zone_balance_5bet__source_v1_layout",
         "power_biglotto_zone_momentum_1bet",
         "power_biglotto_zone_split_3bet",
+        "power_fourier_rhythm_2bet__source_parity_v1",
+        "power_fourier_rhythm_2bet__source_parity_v1_layout",
+        "power_lead_lag_2bet__source_parity_v1",
+        "power_lead_lag_2bet__source_parity_v1_layout",
+        "power_momentum_2bet__source_parity_v1",
+        "power_momentum_2bet__source_parity_v1_layout",
+        "power_orthogonal_5bet__source_parity_v1",
+        "power_orthogonal_5bet__source_parity_v1_layout",
         "research_power_fixed_best_known_layout_k11_flr2",
         "research_power_fixed_best_known_layout_k11_r2",
         "research_power_fixed_best_known_layout_k12_flr2",
@@ -1299,6 +1354,8 @@ ADDED: dict[str, tuple[str, ...]] = {
         "t539_biglotto_gemini_v1_2bet_sourcefix_layout",
         "t539_biglotto_hpsb_1bet_sourcefix",
         "t539_biglotto_hpsb_1bet_sourcefix_layout",
+        "t539_biglotto_mwsc_3bet__source_parity_v1",
+        "t539_biglotto_mwsc_3bet__source_parity_v1_layout",
         "t539_biglotto_tme_optimizer_4bet_sourcefix",
         "t539_biglotto_tme_optimizer_4bet_sourcefix_layout",
         "t539_biglotto_two_bet_elite_2bet_sourcefix",

@@ -28,7 +28,14 @@ from msa.strategies.base import (
     Target,
 )
 from msa.strategies.catalog import ADDED, ENTRIES
-from msa.strategies.layouts import best_layouts, fixed_layout, improved, on_best_layout
+from msa.strategies.layouts import (
+    best_layouts,
+    fixed_layout,
+    improved,
+    on_best_layout,
+    preserve_source_numbers,
+    preserved_layout,
+)
 from msa.strategies.lookahead import no_rank_reason
 from msa.strategies.methods import Fixed, Layout, Source, SourceOrder, _load
 
@@ -130,6 +137,7 @@ EXPECTED = {
         "b649.source_wave41": "dfbf7fd2f691",
         "b649.source_wave9": "329f77dae723",
         "b649.spr3_source_parity": "e94ce49e7156",
+        "b649.spr4_source_parity": "0cf4310168e8",
         "b649.swap_k5": "5df816bf2bd5",
         "b649.switch_r9": "0e7964b5d81a",
         "b649.tail_blocks_k5": "0e7964b5d81a",
@@ -158,18 +166,21 @@ EXPECTED = {
         "fixed": "5797c9259b94",
         "p638.source_fft": "79ddec0bcf39",
         "p638.source_v1": "3762f9df138f",
+        "p638.spr4_source_parity": "0449d8b15065",
         "p638.wave2": "51d9237a4a05",
         "p638.wave6": "6bc0e0230b92",
         "shared.p638_wave1": "aab9613d7d7c",
         "shared.portable_wave3": "46d06fa8e683",
         "shared.portable_wave4": "ccbab90c1f1b",
         "shared.portable_wave5": "895d4658375b",
+        "shared.spr4_mwsc": "2fc9e45f99e2",
     },
     "T539": {
         "fixed": "4a1b35368ca7",
         "shared.portable_wave3": "44b5ea0f00bd",
         "shared.portable_wave4": "4490ffa024c9",
         "shared.portable_wave5": "20429d9cf6f7",
+        "shared.spr4_mwsc": "f691510d6375",
         "t539.acb_markov_midfreq": "8c5da1373063",
         "t539.b649_batch15": "2263386540a8",
         "t539.fourier4": "a08c2e1e204f",
@@ -213,6 +224,7 @@ VARIANTS = {
         "legacy_biglotto__high_prize_trend_optimizer__0fc72409150e__disjoint_repair_v1_layout": "eaa1341253b7",
         "legacy_biglotto__hpsb_optimizer__cf5cd7d971e8__source_order_v1": "335baed26aa9",
         "legacy_biglotto__negative_selection_biglotto__98f860c52cc2__warmup_successor_v1_layout": "591565e5aba7",
+        "legacy_biglotto__optimized_ensemble__e05e0fde22d7__source_parity_v1_layout": "0cf4310168e8",
         "legacy_biglotto__predict_5me_115000004__8a1c06ce1bdd_layout": "71ab6cac7166",
         "legacy_biglotto__predict_biglotto_115000007_2bets__3dc7842c0511__source_order_v1": "4d9d1b2e10f6",
         "legacy_biglotto__predict_biglotto_7bets__778d3a46678e__source_order_v1": "d47b4458fcb0",
@@ -237,13 +249,20 @@ VARIANTS = {
     "P638": {
         "cold_complement_2bet_layout": "6cdc536788fe",
         "fourier_rhythm_3bet__source_fft_v1_layout": "fbc21fa254ad",
+        "lag_reversion_2bet__source_parity_v1_layout": "9e331e5360bb",
+        "power_apriori_2bet__source_parity_v1_layout": "5a80dbdd0e52",
         "power_apriori_ext_4bet__warmup_successor_v1_layout": "f7b3e96ae112",
         "power_biglotto_auto_optimizer_alpha_25bet__source_v1_layout": "056321b9ed62",
         "power_biglotto_backtest_10bet_layout": "a0402cddf6eb",
         "power_biglotto_core_satellite_12bet_layout": "c3be1805328e",
         "power_biglotto_elite_7bet_layout": "7172cf058932",
         "power_biglotto_five_me_5bet_layout": "7e37e9b626d3",
+        "power_biglotto_mwsc_3bet__source_parity_v1_layout": "a4badb4b932e",
         "power_biglotto_variant_history_11bet__source_v1_layout": "72598ceefdfa",
+        "power_fourier_rhythm_2bet__source_parity_v1_layout": "3a64071a484f",
+        "power_lead_lag_2bet__source_parity_v1_layout": "144be104b7ba",
+        "power_momentum_2bet__source_parity_v1_layout": "11ad52551fb1",
+        "power_orthogonal_5bet__source_parity_v1_layout": "6828ece7a5b3",
     },
     "T539": {
         "acb_markov_midfreq_3bet_layout": "bf74d8c52bba",
@@ -254,6 +273,7 @@ VARIANTS = {
         "t539_biglotto_core_satellite_12bet_layout": "0c62d5cf70af",
         "t539_biglotto_dms_1bet_sourcefix_layout": "420ce6cb77fd",
         "t539_biglotto_elite_7bet_layout": "9be80f409fd4",
+        "t539_biglotto_mwsc_3bet__source_parity_v1_layout": "5aacd202b0fc",
         "t539_biglotto_tme_optimizer_4bet_layout": "e07e7059fcb9",
         "t539_biglotto_variant_history_11bet_layout": "3ca4879a5b36",
     },
@@ -399,6 +419,19 @@ def test_equal_layout_is_left_alone() -> None:
     best = best_layouts("T539")[3]
     renamed = tuple(tuple(sorted(40 - number for number in group)) for group in best)
     assert improved("T539", renamed) == renamed
+
+
+def test_preserve_source_numbers_keeps_exact_numbers_and_second_zone() -> None:
+    groups = [(1, 2, 3, 4, 5, 6, 3), (4, 5, 6, 7, 8, 9, 7)]
+    arranged = preserved_layout("P638", groups)
+    assert {n for group in arranged for n in group[:6]} == {
+        n for group in groups for n in group[:6]
+    }
+    assert tuple(group[6] for group in arranged) == (3, 7)
+    assert preserve_source_numbers([(1, 2, 3, 4, 5), (1, 6, 7, 8, 9)]) == (
+        (1, 3, 5, 7, 9),
+        (1, 2, 4, 6, 8),
+    )
 
 
 def test_rule_with_a_recorded_date_starts_after_it() -> None:
