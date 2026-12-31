@@ -54,8 +54,9 @@ const unranked = computed(() => ranking.data.value?.rows.filter((row) => row.ran
 const distinct = computed(() => ranked.value.filter((row) => row.same_as === null))
 const visible = computed(() => (everything.value ? ranked.value : distinct.value.slice(0, TOP)))
 const hasUnknownLuck = computed(() => distinct.value.some((row) => row.luck_chance === null))
+/** 只有畫面上看得到標示時才說明；被收起來的策略不算。 */
 const hasRepeatedGroups = computed(() =>
-  (ranking.data.value?.rows ?? []).some(
+  [...visible.value, ...unranked.value].some(
     (row) => row.distinct_groups !== null && row.distinct_groups < (groups.value ?? 0) * 0.95,
   ),
 )
@@ -116,7 +117,7 @@ const close = () => set({ strategy: null })
       </p>
       <GainExplanation />
       <p v-if="hasRepeatedGroups" class="soft">
-        組數相同，但重複的組合不會增加達標機會。
+        標有「實際不同的組合約 N 組」的策略有重複的組合，重複的不會增加達標機會。
       </p>
 
       <template v-if="ranked.length">
@@ -271,7 +272,7 @@ const close = () => set({ strategy: null })
           </article>
         </div>
         <p class="table-help">完整欄位在下表；左右滑動可查看差值與原因。</p>
-        <div class="scroll-x">
+        <div class="scroll-x" role="region" aria-label="沒有名次策略完整欄位" tabindex="0">
           <table>
             <thead>
               <tr>

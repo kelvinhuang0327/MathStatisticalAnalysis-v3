@@ -127,6 +127,7 @@ const names = () => app.findAll('table.ranking tbody button').map((item) => item
 
 test('先看到前 10 個，組合相同的收成一列，沒有名次的附原因', async () => {
   await start()
+  expect(app.get('[role="region"][aria-label="沒有名次策略完整欄位"]').attributes('tabindex')).toBe('0')
   expect(names()).toHaveLength(10)
   expect(app.get('table.ranking tbody tr').text()).toContain('另有 1 個策略的組合相同')
   expect(app.text()).toContain('1 個策略沒有名次')
@@ -166,7 +167,7 @@ test('排行重點先顯示期望達標率與兩種增益，完整欄位可展�
 
 test('只標示平均不同組合少於名目組數 95% 的策略', async () => {
   await start()
-  expect(app.text()).toContain('組數相同，但重複的組合不會增加達標機會。')
+  expect(app.text()).toContain('的策略有重複的組合，重複的不會增加達標機會。')
   expect(app.get('.mobile-metrics').text()).toContain('實際不同的組合約 4.7 組')
   expect(app.get('table.ranking tbody tr').text()).toContain('實際不同的組合約 4.7 組')
   expect(app.get('table.ranking tbody tr:nth-child(2)').text()).not.toContain('實際不同的組合')
@@ -175,9 +176,23 @@ test('只標示平均不同組合少於名目組數 95% 的策略', async () => 
   await app.get('table.ranking tbody button').trigger('click')
   await flushPromises()
   const drawer = app.get('dialog')
-  expect(drawer.text()).toContain('組數相同，但重複的組合不會增加達標機會。')
+  expect(drawer.text()).toContain('這個策略有重複的組合，重複的不會增加達標機會。')
   expect(drawer.get('.mobile-metrics').text()).toContain('實際不同的組合約 4.7 組')
   expect(drawer.get('tbody tr').text()).toContain('實際不同的組合約 4.7 組')
+})
+
+test('標示被收起來時不說明，按顯示全部後才說明', async () => {
+  const words = '重複的不會增加達標機會'
+  answers['/api/ranking'] = () =>
+    page([
+      ...Array.from({ length: 11 }, (_, index) => row(index + 1)),
+      row(12, { distinct_groups: 3 }),
+    ])
+  await start()
+  expect(app.text()).not.toContain(words)
+  await button('顯示全部').trigger('click')
+  expect(app.text()).toContain('實際不同的組合約 3.0 組')
+  expect(app.text()).toContain(words)
 })
 
 test('較慢的舊請求不會蓋掉新的結果', async () => {
@@ -216,6 +231,7 @@ test('詳情有各期間成績、走勢、分段與相關策略，按上一頁�
   await app.get('table.ranking tbody button').trigger('click')
   await flushPromises()
   const drawer = app.get('dialog')
+  expect(drawer.get('[role="region"][aria-label="相關策略完整欄位"]').attributes('tabindex')).toBe('0')
   expect(drawer.text()).toContain('依近期次數取前六號。')
   expect(drawer.text()).toContain('期數不足 1,900 / 1,943')
   expect(drawer.text()).toContain('封存中，不顯示成績')
@@ -241,6 +257,7 @@ test('逐期紀錄按了才讀取，展開後標出相符的號碼', async () =>
   await start()
   await button('讀取逐期紀錄').trigger('click')
   await flushPromises()
+  expect(app.get('[role="region"][aria-label="逐期紀錄完整欄位"]').attributes('tabindex')).toBe('0')
   expect(app.text()).toContain('✓ 達標 1 組')
   expect(app.text()).toContain('暖機')
   await button('看 1 組').trigger('click')
