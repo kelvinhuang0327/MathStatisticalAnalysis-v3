@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from functools import cache
 
 from msa.groups import SHAPES, pack
+from msa.periods import Phase, phase
 from msa.strategies.base import Draw, InsufficientHistory, Numbers, Target
 from msa.strategies.catalog import ENTRIES, KEEP_IF_EQUAL, NEWEST_FIRST
 from msa.strategies.methods import Layout, Method, SourceOrder
@@ -50,7 +51,7 @@ def pick_all(
 
     不能產生組合時，那一項就是原因。
     """
-    if history and int(history[-1].draw) >= int(target.draw):
+    if any(int(draw.draw) >= int(target.draw) for draw in history):
         raise ValueError("期次必須全部早於目標期")
     known: dict[Method, tuple[Numbers, ...] | Exception] = {}
 
@@ -85,6 +86,15 @@ def pick_all(
             return error
 
     return [packed(strategy) for strategy in strategies]
+
+
+def pick_selection(
+    category: str, name: str, history: tuple[Draw, ...], target: Target
+) -> tuple[int, ...]:
+    """研究用：只在挑選期內計算，且只能使用目標期之前的歷史。"""
+    if phase(category, int(target.draw)) != Phase.SELECTION:
+        raise ValueError("研究只能計算挑選期")
+    return find(category, name).pick(history, target)
 
 
 @cache
