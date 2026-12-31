@@ -27,9 +27,7 @@ def _words(name: str) -> list[str]:
 
 
 def _core(name: str) -> str:
-    base = (
-        name.lower().removesuffix(BEST_LAYOUT).removesuffix(STRUCTURED).removesuffix(SOURCE_ORDERED)
-    )
+    base = name.lower().removesuffix(BEST_LAYOUT).removesuffix(STRUCTURED)
     text = "_" + _HASH.sub("", base)
     return _CATEGORY.sub("", _GROUPS.sub("", text))
 
