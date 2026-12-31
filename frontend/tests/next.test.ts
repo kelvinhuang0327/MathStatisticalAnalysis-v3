@@ -244,6 +244,104 @@ test('組數對照回報不合法與達不到的目標，不送出查詢', async
   ])
 })
 
+test('總組數 10 顯示三類彩種的集中與分散機率，並分別標出最佳目標', async () => {
+  const targetProbability = {
+    B649: { concentrated: 0.293, distributed: 0.27 },
+    P638: { concentrated: 0.848, distributed: 0.715 },
+    T539: { concentrated: 0.816, distributed: 0.702 },
+  } as const
+
+  for (const [category, rates] of Object.entries(targetProbability)) {
+    const oneGroupRate = 1 - (1 - rates.distributed) ** (1 / 10)
+    answers[`/api/levels?category=${category}`] = {
+      category,
+      periods: 750,
+      levels: [
+        { groups: 1, strategies: 1, baseline: 0, expected: oneGroupRate, structure_gain: null, code: null, title: null, note: null },
+        { groups: 10, strategies: 1, baseline: 0, expected: rates.concentrated, structure_gain: null, code: null, title: null, note: null },
+      ],
+    }
+    await start(`#/next${category === 'B649' ? '' : `?category=${category}`}`)
+    await app.get('button.toggle').trigger('click')
+    await flushPromises()
+
+    const plans = app.findAll('.plan-option')
+    const concentrated = plans.find((card) => card.text().includes('每期 10 組，共 1 期'))!
+    const distributed = plans.find((card) => card.text().includes('每期 1 組，共 10 期'))!
+    expect(concentrated.findAll('dd')[1]!.text()).toBe(`${(rates.concentrated * 100).toFixed(1)}%`)
+    expect(distributed.findAll('dd')[1]!.text()).toBe(`${(rates.distributed * 100).toFixed(1)}%`)
+    expect(concentrated.text()).toContain('至少一次最高')
+    expect(distributed.text()).toContain('平均期數最高')
+
+    app.unmount()
+  }
+})
+
+test('固定種子的 20 個總組數輸入都符合獨立試算', async () => {
+  const levelRates = Array.from({ length: 20 }, (_, index) =>
+    index === 6 ? null : 0.025 + index * 0.022,
+  )
+  answers['/api/levels?category=B649'] = {
+    category: 'B649',
+    periods: 750,
+    levels: levelRates.map((expected, index) => ({
+      groups: index + 1,
+      strategies: 1,
+      baseline: 0,
+      expected,
+      structure_gain: null,
+      code: null,
+      title: null,
+      note: null,
+    })),
+  }
+  await start('#/next')
+  await app.get('button.toggle').trigger('click')
+  await flushPromises()
+
+  let seed = 0x2acaaa2
+  const totals = Array.from({ length: 20 }, () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return (seed % 100) + 1
+  })
+  const input = app.get('input[name=total-groups]')
+  for (const total of totals) {
+    await input.setValue(String(total))
+    const expected = levelRates.flatMap((probability, index) => {
+      const groups = index + 1
+      if (probability === null || total % groups !== 0) return []
+      const periods = total / groups
+      return [[
+        `每期 ${groups} 組，共 ${periods} 期`,
+        `${(probability * 100).toFixed(1)}%`,
+        `${((1 - (1 - probability) ** periods) * 100).toFixed(1)}%`,
+        `${(periods * probability).toFixed(2)} 期`,
+      ]]
+    })
+    const actual = app.findAll('.plan-option').map((card) => [
+      card.find('h4').text(),
+      ...card.findAll('dd').map((cell) => cell.text()),
+    ])
+    expect(actual, `總組數 ${total}`).toEqual(expected)
+  }
+})
+
+test('總組數試算說明空白、零、小數和過大輸入', async () => {
+  await start('#/next')
+  await app.get('button.toggle').trigger('click')
+  await flushPromises()
+  const input = app.get('input[name=total-groups]')
+
+  await input.setValue('')
+  expect(app.text()).toContain('請輸入總組數（1 到 1,000,000 的整數）。')
+  await input.setValue('0')
+  expect(app.text()).toContain('總組數至少要 1。')
+  await input.setValue('2.5')
+  expect(app.text()).toContain('總組數必須是整數，請移除小數。')
+  await input.setValue('1000001')
+  expect(app.text()).toContain('總組數不可超過 1,000,000。')
+})
+
 test('組數對照切換類別時隱藏舊資料並重新讀取', async () => {
   await start('#/next')
   await app.get('button.toggle').trigger('click')

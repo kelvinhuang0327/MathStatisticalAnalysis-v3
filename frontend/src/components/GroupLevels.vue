@@ -10,6 +10,7 @@ const emit = defineEmits<{ choose: [groups: number] }>()
 
 const open = ref(false)
 const targetText = ref('50')
+const totalGroupsText = ref('10')
 const path = computed(() => (open.value ? `/api/levels?category=${props.category}` : null))
 const { data, problem, loading, load } = useRequest<LevelsPage>(() => path.value)
 
@@ -23,6 +24,49 @@ const inputError = computed(() => {
   return null
 })
 const target = computed(() => (inputError.value ? null : Number(targetText.value) / 100))
+const totalGroupsError = computed(() => {
+  const value = totalGroupsText.value.trim()
+  if (!value) return '請輸入總組數（1 到 1,000,000 的整數）。'
+  if (/^\d+\.\d+$/.test(value)) return '總組數必須是整數，請移除小數。'
+  if (!/^\d+$/.test(value)) return '請輸入有效的正整數。'
+  const number = Number(value)
+  if (number < 1) return '總組數至少要 1。'
+  if (!Number.isSafeInteger(number) || number > 1_000_000)
+    return '總組數不可超過 1,000,000。'
+  return null
+})
+const totalGroups = computed(() =>
+  totalGroupsError.value ? null : Number(totalGroupsText.value.trim()),
+)
+const plans = computed(() => {
+  if (!result.value || totalGroups.value === null) return []
+  return result.value.levels
+    .filter((item) => item.expected !== null && totalGroups.value! % item.groups === 0)
+    .map((item) => {
+      const periods = totalGroups.value! / item.groups
+      return {
+        groups: item.groups,
+        periods,
+        probability: item.expected!,
+        atLeastOnce: 1 - (1 - item.expected!) ** periods,
+        expectedPeriods: periods * item.expected!,
+      }
+    })
+    .sort((a, b) => a.groups - b.groups)
+})
+const bestAtLeastOnce = computed(() =>
+  plans.value.reduce<(typeof plans.value)[number] | null>(
+    (best, item) => (!best || item.atLeastOnce > best.atLeastOnce ? item : best),
+    null,
+  ),
+)
+const bestExpectedPeriods = computed(() =>
+  plans.value.reduce<(typeof plans.value)[number] | null>(
+    (best, item) => (!best || item.expectedPeriods > best.expectedPeriods ? item : best),
+    null,
+  ),
+)
+const planningPercent = (value: number) => `${(value * 100).toFixed(1)}%`
 const targetMessage = computed(() => {
   if (target.value === null || !result.value) return null
   const available = result.value.levels.filter((item) => item.expected !== null)
@@ -74,6 +118,62 @@ const targetMessage = computed(() => {
         {{ inputError }}
       </p>
       <p v-else-if="targetMessage" class="answer" role="status">{{ targetMessage }}</p>
+
+      <section v-if="result" class="planning" aria-labelledby="planning-title">
+        <h3 id="planning-title">同樣的總組數，集中一期或分散多期</h3>
+        <label class="total-groups" for="total-groups">
+          總組數 N
+          <input
+            id="total-groups"
+            v-model="totalGroupsText"
+            name="total-groups"
+            type="text"
+            inputmode="numeric"
+            autocomplete="off"
+            aria-describedby="total-groups-help"
+            :aria-invalid="totalGroupsError !== null"
+          />
+        </label>
+        <p id="total-groups-help" v-if="totalGroupsError" class="problem" role="alert">
+          {{ totalGroupsError }}
+        </p>
+        <template v-else>
+          <p v-if="plans.length === 0" class="soft" role="status">
+            目前沒有能整除 {{ totalGroups }} 組、且有期望達標率的分法。
+          </p>
+          <div v-else class="plan-list" role="list" aria-label="總組數分法試算">
+            <article
+              v-for="plan in plans"
+              :key="`${plan.groups}:${plan.periods}`"
+              class="plan-option"
+              role="listitem"
+            >
+              <h4>每期 {{ plan.groups }} 組，共 {{ plan.periods }} 期</h4>
+              <dl>
+                <div>
+                  <dt>每期最高期望達標率</dt>
+                  <dd>{{ planningPercent(plan.probability) }}</dd>
+                </div>
+                <div>
+                  <dt>至少達標一次</dt>
+                  <dd>{{ planningPercent(plan.atLeastOnce) }}</dd>
+                </div>
+                <div>
+                  <dt>平均達標期數</dt>
+                  <dd>{{ plan.expectedPeriods.toFixed(2) }} 期</dd>
+                </div>
+              </dl>
+              <div class="best-labels" aria-label="最佳分法">
+                <span v-if="plan === bestAtLeastOnce">至少一次最高</span>
+                <span v-if="plan === bestExpectedPeriods">平均期數最高</span>
+              </div>
+            </article>
+          </div>
+          <p class="planning-note">
+            兩個最佳分法可能不同：至少一次會累積多期機會，平均達標期數則把各期機率相加。這是排法的期望值，不是預測。
+          </p>
+        </template>
+      </section>
 
       <p v-if="loading && !result" class="soft" role="status">讀取中…</p>
       <p v-else-if="problem" class="problem" role="alert">
@@ -216,6 +316,77 @@ const targetMessage = computed(() => {
 
 .panel {
   min-width: 0;
+}
+
+.planning {
+  min-width: 0;
+  margin: 16px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.planning h3 {
+  margin: 0 0 8px;
+}
+
+.total-groups {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.plan-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.plan-option {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.plan-option h4 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.plan-option dl {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  font-size: 14px;
+}
+
+.plan-option dd {
+  text-align: right;
+}
+
+.best-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.best-labels span {
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 15%, var(--surface));
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.planning-note {
+  margin: 12px 0 0;
+  color: var(--ink-soft);
+  font-size: 14px;
 }
 
 .explanation,
