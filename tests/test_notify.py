@@ -132,9 +132,11 @@ def test_api_and_notification_share_the_status_reason_mapping() -> None:
 
 def test_nonzero_osascript_result_is_ignored() -> None:
     calls: list[list[str]] = []
+    options_seen: list[dict[str, object]] = []
 
-    def failed_run(command: list[str], **_options: object) -> subprocess.CompletedProcess[str]:
+    def failed_run(command: list[str], **options: object) -> subprocess.CompletedProcess[str]:
         calls.append(command)
+        options_seen.append(options)
         return subprocess.CompletedProcess(command, 1, stdout="", stderr="private error")
 
     notify.notify_failure(
@@ -145,4 +147,5 @@ def test_nonzero_osascript_result_is_ignored() -> None:
     )
 
     assert len(calls) == 1
+    assert options_seen[0]["check"] is False
     assert "private error" not in calls[0][-1]
