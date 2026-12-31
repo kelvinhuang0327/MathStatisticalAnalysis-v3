@@ -249,6 +249,26 @@ class BackupStatus(BaseModel):
     overdue: bool
 
 
+class NightlyStatus(BaseModel):
+    """上次自動更新。"""
+
+    result: str
+    at: datetime | None
+    reason: str
+    overdue: bool  # 超過 26 小時沒有更新
+
+
+class TrackingStatus(BaseModel):
+    """切換後的追蹤。還沒有成績時三個比率是空的。"""
+
+    category: str
+    periods: int
+    fixed: int  # 其中有事前固定成績的期數
+    rate: float | None
+    expected: float | None
+    difference: float | None
+
+
 class SystemStatus(BaseModel):
     version: str
     free_bytes: int
@@ -257,6 +277,8 @@ class SystemStatus(BaseModel):
     backup: BackupStatus | None
     backup_unavailable: bool
     parallel_day: int
+    nightly: NightlyStatus
+    tracking: list[TrackingStatus]
     categories: list[CategoryStatus]
     work: list[WorkStatus]
     backfill: BackfillStatus

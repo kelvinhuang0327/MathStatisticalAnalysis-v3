@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 
 import { useRequest, type LevelsPage } from '../api'
 import { percent, points } from '../format'
+import GroupActualRate from './GroupActualRate.vue'
 
 const props = defineProps<{ category: string; selectedGroups: number | null }>()
 const emit = defineEmits<{ choose: [groups: number] }>()
@@ -51,7 +52,7 @@ const targetMessage = computed(() => {
     </button>
     <div v-if="open" id="group-levels-panel" class="panel">
       <p class="explanation">
-        這是排法的期望值，不是預測；實際結果會上下浮動。結構增益是最高期望達標率比隨機基準高多少。最高值以近 {{ result?.periods ?? 750 }} 期完整的策略計算。
+        各組數只列近 {{ result?.periods ?? 750 }} 期資料完整、期望達標率最高的策略。結構增益是最高期望達標率比隨機基準高多少。這是排法的期望值，不是預測；實際結果會上下浮動。
       </p>
 
       <label class="target">
@@ -84,7 +85,11 @@ const targetMessage = computed(() => {
         class="mobile-metrics group-metrics"
         aria-label="各組數比較重點"
       >
-        <article v-for="item in result.levels" :key="item.groups" class="metric-card">
+        <article
+          v-for="item in result.levels"
+          :key="`${result.category}:${item.groups}:${result.periods}:${item.code}:${item.expected}`"
+          class="metric-card"
+        >
           <div class="metric-heading">
             <button
               class="group-button"
@@ -94,7 +99,7 @@ const targetMessage = computed(() => {
             >
               {{ item.groups }} 組<small v-if="item.groups === selectedGroups">目前選擇</small>
             </button>
-            <span class="soft">{{ item.strategies }} 個完整策略</span>
+            <span class="soft">{{ item.strategies }} 個策略</span>
           </div>
           <dl class="metric-grid">
             <div>
@@ -105,9 +110,12 @@ const targetMessage = computed(() => {
               <dt>最高期望達標率</dt>
               <dd>{{ percent(item.expected) }}</dd>
             </div>
+            <GroupActualRate :category="result.category" :periods="result.periods" :item="item" />
             <div>
               <dt>結構增益</dt>
-              <dd>{{ points(item.structure_gain) }} 個百分點</dd>
+              <dd>
+                {{ points(item.structure_gain) }}<span v-if="item.structure_gain !== null"> 個百分點</span>
+              </dd>
             </div>
             <div class="metric-strategy">
               <dt>達到最高值的策略</dt>
@@ -158,7 +166,9 @@ const targetMessage = computed(() => {
               </th>
               <td>{{ percent(item.baseline) }}</td>
               <td>{{ percent(item.expected) }}</td>
-              <td>{{ points(item.structure_gain) }} 個百分點</td>
+              <td>
+                {{ points(item.structure_gain) }}<span v-if="item.structure_gain !== null"> 個百分點</span>
+              </td>
               <td>
                 <template v-if="item.code && item.title">{{ item.title }}（{{ item.code }}）</template>
                 <span v-else>{{ item.note }}</span>

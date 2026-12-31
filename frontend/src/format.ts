@@ -3,6 +3,14 @@ export function percent(value: number | null): string {
   return value === null ? '—' : `${(value * 100).toFixed(2)}%`
 }
 
+/** 修正後的運氣機率顯示；null 代表不能判定，5% 附近保留原本兩位小數。 */
+export function probability(value: number | null): string {
+  if (value === null) return '無法判定'
+  if (value < 0.0001) return '<0.01%'
+  if (value < 0.05 && (value * 100).toFixed(2) === '5.00') return '<5%'
+  return percent(value)
+}
+
 /** 0.0231 → +2.31。單位是百分點。 */
 export function points(value: number | null): string {
   if (value === null) return '—'

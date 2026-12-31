@@ -39,7 +39,16 @@ from msa.strategies.layouts import (
     preserved_layout,
 )
 from msa.strategies.lookahead import no_rank_reason
-from msa.strategies.methods import Fixed, Layout, Source, SourceOrder, _load
+from msa.strategies.methods import (
+    Adapter,
+    Fixed,
+    Formula,
+    Layout,
+    Seeded,
+    Source,
+    SourceOrder,
+    _load,
+)
 
 
 def draws(category: str, count: int) -> tuple[Draw, ...]:
@@ -464,12 +473,13 @@ def test_stream_consensus_reports_member_without_groups(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     name = MEMBER_NAMES[2]
-    adapter = find("B649", name).method.adapter
+    method = find("B649", name).method
+    assert isinstance(method, Adapter)
 
     def no_groups(*_: object) -> tuple[Numbers, ...]:
         raise NoGroups("這一期不出組合")
 
-    monkeypatch.setattr(adapter, "pick", no_groups)
+    monkeypatch.setattr(method.adapter, "pick", no_groups)
     rows = draws("B649", 230)
     with pytest.raises(NoGroups, match=name):
         find("B649", STREAM_CONSENSUS).pick(rows[:-1], Target(rows[-1].draw, rows[-1].date))
@@ -477,12 +487,13 @@ def test_stream_consensus_reports_member_without_groups(
 
 def test_stream_consensus_reports_member_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     name = MEMBER_NAMES[2]
-    adapter = find("B649", name).method.adapter
+    method = find("B649", name).method
+    assert isinstance(method, Adapter)
 
     def failed(*_: object) -> tuple[Numbers, ...]:
         raise RuntimeError("測試失敗")
 
-    monkeypatch.setattr(adapter, "pick", failed)
+    monkeypatch.setattr(method.adapter, "pick", failed)
     rows = draws("B649", 230)
     with pytest.raises(StrategyError, match=name):
         find("B649", STREAM_CONSENSUS).pick(rows[:-1], Target(rows[-1].draw, rows[-1].date))
@@ -493,14 +504,17 @@ def test_stream_consensus_reuses_members_already_computed(
 ) -> None:
     name = MEMBER_NAMES[2]
     member = find("B649", name)
+    assert isinstance(member.method, Adapter)
     adapter = member.method.adapter
     original = adapter.pick
     calls = 0
 
-    def counted(*args: object) -> tuple[Numbers, ...]:
+    def counted(
+        history: tuple[Draw, ...], target: Target, lottery_type: LotteryType
+    ) -> tuple[Numbers, ...]:
         nonlocal calls
         calls += 1
-        return original(*args)
+        return original(history, target, lottery_type)
 
     monkeypatch.setattr(adapter, "pick", counted)
     rows = draws("B649", 230)
@@ -640,6 +654,7 @@ def _programs(category: str, name: str) -> set[int]:
     if isinstance(method, Source):
         start = import_module(f"msa.strategies.{method.module}").GENERATE
     else:
+        assert isinstance(method, Adapter | Seeded | Formula)
         start = _load(method.path)
     seen, waiting = dict[int, object](), [start]
     while waiting:
@@ -698,6 +713,25 @@ def test_no_rank_reasons_separate_late_settings_from_late_strategy_lists() -> No
     assert "查核細節：" in late
     assert "115000011" in late
     assert "2026-09-10" in late
+
+
+def test_echo_2bet_future_reasons_put_periods_in_audit_details() -> None:
+    cases = (
+        ("B649", "legacy_biglotto__backtest_p0p1_upgrade__15e895017d2f", "115000011"),
+        ("B649", "biglotto_p0_2bet_bet1", "115000011"),
+        ("B649", "biglotto_p0_2bet_bet2", "115000011"),
+        ("P638", "power_biglotto_p0_echo_2bet", "114000065"),
+    )
+    for category, name, selection_end in cases:
+        reason = no_rank_reason(category, name)
+        assert reason is not None
+        assert reason.startswith("參數用到未來資料：")
+        cause, audit_details = reason.split("查核期號：", maxsplit=1)
+        assert "設定" in cause and "加入" in cause
+        assert "115000012" in audit_details
+        assert selection_end in audit_details
+
+    assert no_rank_reason("T539", "t539_biglotto_p0_echo_2bet") is None
 
 
 def test_only_earlier_periods_are_accepted(history: dict[str, tuple[Draw, ...]]) -> None:

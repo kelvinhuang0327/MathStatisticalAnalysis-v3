@@ -2,9 +2,10 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 
 import { send, useRequest, type Backfill, type SystemStatus } from '../api'
+import GainValue from '../components/GainValue.vue'
 import PeriodIntake from '../components/PeriodIntake.vue'
 import ProblemNote from '../components/ProblemNote.vue'
-import { daysSince, moment, size } from '../format'
+import { daysSince, moment, percent, size } from '../format'
 
 const LOW_SPACE = 2e9
 const OLD_DAYS = 7
@@ -62,6 +63,20 @@ onUnmounted(() => window.clearTimeout(timer))
       的資料超過 {{ OLD_DAYS }} 天沒有更新。請按「更新到最新」。
     </p>
 
+    <h2>自動更新</h2>
+    <dl v-if="data.nightly">
+      <dt>上次結果</dt>
+      <dd>
+        <span :class="{ 'problem-text': data.nightly.result !== '成功' }">{{
+          data.nightly.result
+        }}</span>
+        <template v-if="data.nightly.at">，{{ moment(data.nightly.at) }}</template>
+      </dd>
+      <dt>原因</dt>
+      <dd>{{ data.nightly.reason }}</dd>
+    </dl>
+    <p v-if="data.nightly?.overdue" class="notice" role="status">超過 26 小時沒有更新。</p>
+
     <h2>資料</h2>
     <div class="scroll-x">
       <table>
@@ -69,11 +84,11 @@ onUnmounted(() => window.clearTimeout(timer))
           <tr>
             <th scope="col">類別</th>
             <th scope="col">更新到</th>
+            <th scope="col" class="number">還沒計算</th>
             <th scope="col">日期</th>
             <th scope="col" class="number">期數</th>
             <th scope="col" class="number">啟用的策略</th>
             <th scope="col" class="number">已計分</th>
-            <th scope="col" class="number">還沒計算</th>
             <th scope="col">下一期</th>
             <th scope="col" class="number">已事前固定</th>
           </tr>
@@ -82,11 +97,11 @@ onUnmounted(() => window.clearTimeout(timer))
           <tr v-for="item in data.categories" :key="item.category">
             <th scope="row">{{ item.category }}</th>
             <td>{{ item.last ?? '還沒有資料' }}</td>
+            <td class="number">{{ item.missing.toLocaleString() }}</td>
             <td>{{ item.last_date ?? '—' }}</td>
             <td class="number">{{ item.periods.toLocaleString() }}</td>
             <td class="number">{{ item.strategies.toLocaleString() }}</td>
             <td class="number">{{ item.scored.toLocaleString() }}</td>
-            <td class="number">{{ item.missing.toLocaleString() }}</td>
             <td>{{ item.next_period ?? '—' }}</td>
             <td class="number">{{ item.ahead.toLocaleString() }}</td>
           </tr>
@@ -125,6 +140,33 @@ onUnmounted(() => window.clearTimeout(timer))
         <li v-for="problem in data.backfill.problems" :key="problem">{{ problem }}</li>
       </ul>
     </template>
+
+    <h2>切換後追蹤</h2>
+    <p class="soft">期數還少，策略共用同一批結果，不能用來判斷策略有效。</p>
+    <div class="scroll-x">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">類別</th>
+            <th scope="col" class="number">切換後期數</th>
+            <th scope="col" class="number">事前固定</th>
+            <th scope="col" class="number">平均達標率</th>
+            <th scope="col" class="number">平均期望</th>
+            <th scope="col" class="number">差值（百分點）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in data.tracking" :key="item.category">
+            <th scope="row">{{ item.category }}</th>
+            <td class="number">{{ item.periods.toLocaleString() }}</td>
+            <td class="number">{{ item.fixed.toLocaleString() }}</td>
+            <td class="number">{{ percent(item.rate) }}</td>
+            <td class="number">{{ percent(item.expected) }}</td>
+            <td class="number"><GainValue :value="item.difference" /></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <h2>空間</h2>
     <dl>

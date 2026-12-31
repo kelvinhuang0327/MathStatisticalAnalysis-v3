@@ -2,6 +2,8 @@
 
 import json
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
@@ -377,3 +379,108 @@ def test_a_conflict_found_by_another_process_shows_on_the_status_page(database: 
     client = TestClient(create_app(database.parent, database), base_url="http://127.0.0.1")
     (conflict,) = client.get("/api/status").json()["intake"]["conflicts"]
     assert conflict["period"] == END and conflict["options"][0]["numbers"] == [6, 7, 8, 9, 10]
+
+
+START = "== 2027-01-02 22:00:00 開始\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "result", "reason"),
+    [
+        (None, "沒有紀錄", "還沒有"),
+        ("", "沒有紀錄", "還沒有"),
+        (START, "沒有跑完", "只有開始"),
+        (START + "== 2027-01-02 22:01:00 結束代碼 0\n" + START, "沒有跑完", "只有開始"),
+        (START + "== 2027-01-02 22:01:00 結束代碼 0\n", "成功", "完成"),
+        (START + "連不上官方網站。\n== 2027-01-02 22:01:00 結束代碼 1\n", "失敗", "官方網站"),
+        # 前一次的訊息不能算在最後一次頭上。
+        (
+            START + "備份失敗\n== 2027-01-02 22:01:00 結束代碼 1\n"
+            + START + "secret\n== 2027-01-02 22:02:00 結束代碼 1\n",
+            "失敗",
+            "有步驟沒有完成",
+        ),
+        ("x" * api.NIGHTLY_TAIL + "\n== 2027-01-02 22:01:00 結束代碼 130\n", "失敗", "停止"),
+    ],
+)  # fmt: skip
+def test_status_nightly_update(
+    tmp_path: Path, text: str | None, result: str, reason: str
+) -> None:  # fmt: skip
+    log = tmp_path / "log"
+    if text is not None:
+        log.write_text(text, encoding="utf-8")
+    found = api._nightly_status(log, datetime(2027, 1, 3, tzinfo=TAIWAN))
+    assert (found.result, found.overdue) == (result, False)
+    assert reason in found.reason and "secret" not in found.reason
+    assert list(scan_text("", found.reason)) == []
+
+
+def test_status_nightly_overdue_after_26_hours(tmp_path: Path, database: Path) -> None:
+    log = tmp_path / "log"
+    log.write_text(START + "== 2027-01-02 22:01:00 結束代碼 0\n", encoding="utf-8")
+    at = datetime(2027, 1, 2, 22, 1, tzinfo=TAIWAN)
+    assert not api._nightly_status(log, at + timedelta(hours=26)).overdue
+    assert api._nightly_status(log, at + timedelta(hours=26, seconds=1)).overdue
+    app = create_app(tmp_path, database, log=log)
+    body = TestClient(app, base_url="http://127.0.0.1").get("/api/status").json()
+    assert (body["nightly"]["result"], body["nightly"]["at"]) == ("成功", at.isoformat())
+
+
+def test_status_tracks_only_periods_after_the_switch(
+    client: TestClient, database: Path
+) -> None:  # fmt: skip
+    empty = client.get("/api/status").json()["tracking"][2]
+    assert empty == {
+        "category": "T539", "periods": 0, "fixed": 0,
+        "rate": None, "expected": None, "difference": None,
+    }  # fmt: skip
+    first = BOUNDARIES["T539"].gap_end + 1
+    outcome = pack_outcome("T539", [1, 2, 3, 4, 5])
+    store = Store(database)
+    store.add_periods("T539", [(p, "2099-01-01", outcome) for p in range(END + 1, first)])
+    good = find(store, code_of(database, "daily539_apart_1bet")).version
+    other = find(store, code_of(database, "daily539_apart_2bet")).version
+    awaited = store.awaited("T539")
+    assert awaited is not None
+    first = awaited.period  # 日期在很久以後，期號跟著換年
+    store.add_ahead(good, awaited, State.COMPLETE, (WIN,))
+    store.add_periods("T539", [(p, "2099-01-02", outcome) for p in (first, first + 1)])
+    store.add_results(good, [(p, State.COMPLETE, (WIN,)) for p in (first, first + 1)])
+    store.add_results(other, [(first, State.COMPLETE, (LOSE, LOSE))])
+    score_version(store, good)
+    score_version(store, other)
+    store.close()
+    found = client.get("/api/status").json()["tracking"][2]
+    assert (found["periods"], found["fixed"], found["rate"]) == (2, 1, 0.5)
+    with sqlite3.connect(database) as db:
+        ways = dict(
+            db.execute("SELECT version,ways FROM score WHERE period=?", (first,)).fetchall()
+        )
+    expected = (ways[good] + ways[other]) / 2 / reference.outcomes("T539")
+    assert found["expected"] == pytest.approx(expected)
+    assert found["difference"] == pytest.approx(0.5 - expected)
+
+
+def test_status_backup_removed_while_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # fmt: skip
+    new = tmp_path / "msa-20270102-120000.db.gz"
+    new.write_bytes(b"new")
+    gone = tmp_path / "msa-20270101-120000.db.gz"
+    listings = [[gone]]
+
+    class Folder:
+        def iterdir(self):
+            return listings.pop() if listings else [new]
+
+    monkeypatch.setattr(api.places, "backup_folder", Folder)
+    now = datetime(2027, 1, 3, tzinfo=TAIWAN)
+    backup, unavailable = api._backup_status(now)
+    assert backup is not None and (backup.size, unavailable) == (3, False)
+    listings.extend([[gone]] * 3)
+    assert api._backup_status(now) == (None, True)
+
+
+def test_the_app_no_longer_reads_the_old_system() -> None:
+    code = "import sys, msa.cli; sys.exit('msa.legacy.forecasts' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code]).returncode == 0
