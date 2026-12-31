@@ -94,6 +94,42 @@ def test_gains_split_the_difference(store: Store) -> None:
         assert (row.structure_gain > 0) == (name == "apart")
 
 
+def test_average_distinct_groups_counts_each_period(store: Store) -> None:
+    results = [
+        *((State.COMPLETE, (WIN, WIN, LOSE)) for _ in range(25)),
+        *((State.COMPLETE, (WIN, WIN_TOO, LOSE)) for _ in range(25)),
+    ]
+    add(store, "repeated", results, groups=3)
+    row = ranked(store, 3)["repeated"]
+    assert row.distinct_groups == Fraction(5, 2)
+
+
+def test_average_distinct_groups_includes_p638_second_zone(store: Store) -> None:
+    end = BOUNDARIES["P638"][1]
+    periods = list(range(end - 49, end + 1))
+    draw = pack_outcome("P638", [1, 2, 3, 4, 5, 6], 1)
+    store.add_periods("P638", [(period, DAY, draw) for period in periods])
+    first = pack("P638", [1, 2, 3, 4, 5, 6], 1)
+    second = pack("P638", [1, 2, 3, 4, 5, 6], 2)
+    version = store.add_version(store.add_strategy("P638", "second zone", 3), "v1", "code", {})
+    store.activate(version)
+    store.add_results(
+        version,
+        [(period, State.COMPLETE, (first, second, first)) for period in periods],
+    )
+    score_version(store, version)
+    result = rank(store, "P638", 3, Window.RECENT_50)
+    assert result.rows[0].distinct_groups == 2
+
+
+def test_average_distinct_groups_does_not_require_scores(store: Store) -> None:
+    version = add(store, "unscored", wins(50))
+    store.db.execute("DELETE FROM score WHERE version=? AND period=?", (version, PERIODS[20]))
+    row = ranked(store)["unscored"]
+    assert row.rank is None
+    assert row.distinct_groups == 1
+
+
 # 第 5 道：缺期不給名次，並說明原因
 
 
@@ -117,6 +153,7 @@ def test_missing_periods_mean_no_rank(
     short = rows["short"]
     assert (short.rank, short.reason) == (None, reason)
     assert (short.rate, short.successes, short.prediction_gain) == (None, None, None)
+    assert short.distinct_groups == 1
     assert short.evaluated + short.missing == 50
     assert (rows["first"].rank, rows["second"].rank) == (1, 2)
 

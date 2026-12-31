@@ -20,6 +20,7 @@ export interface Measured {
   prediction_gain: number | null
   same_as: string | null
   luck_chance: number | null
+  distinct_groups: number | null
 }
 
 export interface RankingPage {

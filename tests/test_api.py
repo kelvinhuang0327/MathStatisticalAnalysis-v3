@@ -247,6 +247,7 @@ def test_strategy_page(client: TestClient, database: Path) -> None:
         ("300", 2), ("50", 2), ("all", 3),
     ]  # fmt: skip
     assert body["windows"][1]["result"]["rank"] == 1
+    assert body["windows"][1]["result"]["distinct_groups"] == 1.0
     assert [(item["relation"], item["result"]["title"]) for item in body["related"]] == [
         ("結構版", "apart（結構版）"),
         ("不同組數", "apart"),
