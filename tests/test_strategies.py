@@ -13,7 +13,7 @@ import pytest
 
 from msa.chance import exact_ways
 from msa.groups import SHAPES, is_valid, pack, unpack
-from msa.strategies import LAYOUT, Strategy, find
+from msa.strategies import LAYOUT, Strategy, find, pick_selection
 from msa.strategies.b649 import switch_r9
 from msa.strategies.base import (
     Draw,
@@ -421,6 +421,23 @@ def test_only_earlier_periods_are_accepted(history: dict[str, tuple[Draw, ...]])
     strategy = find("T539", next(iter(ENTRIES["T539"])))
     with pytest.raises(ValueError, match="早於目標期"):
         strategy.pick(rows[:101], Target(rows[100].draw, rows[100].date))
+    for invalid in (rows[100], rows[101]):
+        with pytest.raises(ValueError, match="早於目標期"):
+            strategy.pick((invalid, rows[99]), Target(rows[100].draw, rows[100].date))
+
+
+@pytest.mark.parametrize(
+    ("category", "selection_end"),
+    [("B649", 115000011), ("T539", 115000102), ("P638", 114000065)],
+)
+def test_selection_interface_rejects_later_periods(
+    category: str, selection_end: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = next(iter(ENTRIES[category]))
+    monkeypatch.setattr(Strategy, "pick", lambda _self, _history, _target: (42,))
+    assert pick_selection(category, name, (), Target(str(selection_end), "2026-01-01")) == (42,)
+    with pytest.raises(ValueError, match="只能計算挑選期"):
+        pick_selection(category, name, (), Target(str(selection_end + 1), "2026-01-01"))
 
 
 def test_too_few_periods_is_warm_up(history: dict[str, tuple[Draw, ...]]) -> None:
