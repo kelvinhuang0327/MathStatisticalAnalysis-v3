@@ -1,6 +1,7 @@
 """備份與還原：完整步驟、內容核對、中斷復原、損壞偵測、空間檢查與不覆蓋保護。"""
 
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -100,48 +101,60 @@ import shutil
 import sys
 import time
 
-args = sys.argv[1:]
 mode = os.environ.get("FAKE_RCLONE_MODE", "ok")
+cmd, *rest = sys.argv[1:]
+values = {{"--include": None, "--tpslimit": None, "--retries": None}}
+flags, paths = set(), []
+while rest:
+    item = rest.pop(0)
+    if item in values:
+        values[item] = rest.pop(0)
+    elif item.startswith("--"):
+        flags.add(item)
+    else:
+        paths.append(item)
+
+
+def fail(code, text):
+    # 真的 rclone 會在錯誤裡寫出目的地，所以這裡也寫。
+    print("ERROR :", paths[-1], text, file=sys.stderr)
+    sys.exit(code)
+
+
 if mode == "timeout":
     time.sleep(30)
-cmd = args[0]
-args = [
-    item
-    for item in args[1:]
-    if item not in (
-        "--immutable", "--one-way", "--files-only", "--include",
-        "--tpslimit", "--retries", "1", "3",
-    )
-]
-if mode == "copy" and cmd == "copyto":
-    sys.exit(7)
-if cmd == "copyto":
-    src, dst = args[-2:]
-    differs = os.path.exists(dst) and open(src, "rb").read() != open(dst, "rb").read()
-    if os.environ.get("FAKE_RCLONE_IMMUTABLE") == "1" and differs:
-        sys.exit(8)
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
+if mode == cmd:
+    fail(1, os.environ.get("FAKE_RCLONE_ERROR", "something new"))
+if cmd == "copyto":  # 單檔複製不理會 --immutable，直接蓋掉
+    shutil.copyfile(*paths)
+elif cmd == "copy":
+    name = values["--include"]
+    src, dst = (os.path.join(folder, name) for folder in paths)
+    os.makedirs(paths[1], exist_ok=True)
     if not os.path.exists(dst):
         shutil.copyfile(src, dst)
+    elif "--size-only" not in flags:
+        fail(6, "Timestamp mismatch between immutable objects: immutable file modified")
+    elif os.path.getsize(src) != os.path.getsize(dst):
+        if "--immutable" in flags:
+            fail(6, "Source and destination exist but do not match: immutable file modified")
+        shutil.copyfile(src, dst)
 elif cmd == "check":
-    src, dst = args[-2:]
-    name = next(item for item in os.listdir(src) if item.startswith("msa-"))
-    source = open(os.path.join(src, name), "rb").read()
-    target = open(os.path.join(dst, name), "rb").read()
-    if mode == "check" or source != target:
-        sys.exit(9)
+    src, dst = (open(os.path.join(folder, values["--include"]), "rb").read() for folder in paths)
+    if len(src) != len(dst) or ("--download" in flags and src != dst):
+        fail(1, "contents differ")
 elif cmd == "lsf":
-    for name in sorted(os.listdir(args[-1])):
-        print(name)
+    if not os.path.isdir(paths[0]):
+        fail(3, "error listing: directory not found")
+    print("\\n".join(sorted(os.listdir(paths[0]))))
 elif cmd == "deletefile":
-    os.unlink(args[-1])
+    os.unlink(paths[0])
 else:
-    sys.exit(10)
+    sys.exit(2)
 """
     binary.write_text(script, encoding="utf-8")
     binary.chmod(0o755)
     monkeypatch.setenv("PATH", str(binary_dir))
-    monkeypatch.setenv("FAKE_RCLONE_IMMUTABLE", "1")
     monkeypatch.setenv("MSA_BACKUP_COPY", str(tmp_path / "copy-target"))
     return binary
 
@@ -496,37 +509,88 @@ def test_remote_copy_missing_rclone_keeps_local_and_remote_backup(
     assert previous.read_bytes() == b"previous backup"
 
 
-@pytest.mark.parametrize("mode", ["copy", "check"])
-def test_remote_failures_keep_local_and_older_copy(
+@pytest.mark.parametrize(
+    ("mode", "error", "reason"),
+    [
+        (
+            "copy",
+            "dial tcp: lookup example.invalid: no such host",
+            "複製到目的地時出錯：網路連不上",
+        ),
+        ("copy", "tls: failed to verify certificate: x509: unknown authority", "攔截加密連線"),
+        ("copy", "couldn't fetch token: invalid_grant", "登入已失效"),
+        ("copy", "The user's Drive storage quota has been exceeded.", "空間或配額不足"),
+        ("copy", "open: permission denied", "沒有權限"),
+        ("copy", "didn't find section in config file", "找不到這個目的地的 rclone 設定"),
+        ("copy", "something new", "原因不明（rclone 結束代碼 1）"),
+        ("check", "contents differ", "核對目的地的內容時出錯：內容和本機備份不同"),
+    ],
+)
+def test_remote_failure_says_the_local_backup_is_done_and_why(
     home: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     mode: str,
+    error: str,
+    reason: str,
 ) -> None:
     _fake_rclone(tmp_path, monkeypatch)
-    previous = _seed_remote_backup(tmp_path / "copy-target")
+    remote = tmp_path / "copy-target"
+    old = [_seed_remote_backup(remote, f"msa-2026122{day}-010203.db.gz") for day in range(4)]
     monkeypatch.setenv("FAKE_RCLONE_MODE", mode)
+    monkeypatch.setenv("FAKE_RCLONE_ERROR", error)
     assert make_backup() == 1
+    shown = capsys.readouterr()
+    assert "備份完成：" in shown.out and "已另存" not in shown.out
+    assert shown.err.startswith("另存失敗：") and reason in shown.err
+    assert shown.err.endswith("本機備份已完成，不受影響。\n")
+    assert str(remote) not in shown.err and error not in shown.err
     assert latest_backup() is not None
-    assert previous.read_bytes() == b"previous backup"
-    assert str(previous.parent) not in capsys.readouterr().err
+    assert all(path.read_bytes() == b"previous backup" for path in old)
+
+
+def test_remote_cleanup_failure_says_the_new_copy_is_saved(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_rclone(tmp_path, monkeypatch)
+    remote = tmp_path / "copy-target"
+    old = [_seed_remote_backup(remote, f"msa-2026122{day}-010203.db.gz") for day in range(3)]
+    monkeypatch.setenv("FAKE_RCLONE_MODE", "deletefile")
+    assert make_backup() == 1
+    shown = capsys.readouterr()
+    local = latest_backup()
+    assert local is not None and (remote / local.name).read_bytes() == local.read_bytes()
+    assert "已另存一份並核對內容。" in shown.out
+    assert "清理舊的另存備份失敗：刪除舊備份時出錯" in shown.err and "新的一份已存好" in shown.err
+    assert "另存失敗" not in shown.err
+    assert all(path.exists() for path in old)
 
 
 def test_remote_timeout_stops_rclone_and_keeps_backups(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _fake_rclone(tmp_path, monkeypatch)
     previous = _seed_remote_backup(tmp_path / "copy-target")
     monkeypatch.setenv("FAKE_RCLONE_MODE", "timeout")
-    monkeypatch.setattr(mod, "RCLONE_TIMEOUT", 0.05)
+    monkeypatch.setattr(mod, "RCLONE_TIMEOUT", 0.3)
+    real_popen = subprocess.Popen
+    started: list[subprocess.Popen[str]] = []
+
+    def remember(*args: object, **kwargs: object) -> subprocess.Popen[str]:
+        started.append(real_popen(*args, **kwargs))  # type: ignore[call-overload]
+        return started[-1]
+
+    monkeypatch.setattr(mod.subprocess, "Popen", remember)
     assert make_backup() == 1
+    assert "超過 10 分鐘。本機備份已完成" in capsys.readouterr().err
+    assert started and started[0].poll() is not None
     assert latest_backup() is not None
     assert previous.read_bytes() == b"previous backup"
 
 
 def test_remote_interrupt_stops_rclone_and_keeps_backups(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _fake_rclone(tmp_path, monkeypatch)
     previous = _seed_remote_backup(tmp_path / "copy-target")
@@ -557,37 +621,70 @@ def test_remote_interrupt_stops_rclone_and_keeps_backups(
 
     monkeypatch.setattr(mod.subprocess, "Popen", Interrupted)
     assert make_backup() == 1
+    assert "另存失敗：已由使用者停止。本機備份已完成" in capsys.readouterr().err
     assert started and started[0].poll() is not None
     assert latest_backup() is not None
     assert previous.read_bytes() == b"previous backup"
 
 
-def test_remote_same_name_different_contents_fails_without_replacing(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_interrupt_between_rclone_calls_still_reports_the_local_backup(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _fake_rclone(tmp_path, monkeypatch)
-    remote = tmp_path / "copy-target"
-    remote.mkdir()
-    monkeypatch.delenv("MSA_BACKUP_COPY")
-    created = backup(now=lambda: datetime(2026, 12, 31, 14, 5, 12, tzinfo=UTC))
-    name = created.path.name
-    conflict = remote / name
-    conflict.write_bytes(b"different content")
-    monkeypatch.setenv("MSA_BACKUP_COPY", str(remote))
+
+    def stopped(*_: object) -> list[str]:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mod, "_remote_backups", stopped)
     assert make_backup() == 1
-    local = latest_backup()
-    assert local is not None and local.name == name
-    assert conflict.read_bytes() == b"different content"
+    shown = capsys.readouterr()
+    assert "備份完成：" in shown.out and "已另存一份並核對內容。" in shown.out
+    assert "已由使用者停止。新的一份已存好。" in shown.err
+
+
+@pytest.mark.parametrize("same_size", [False, True])
+def test_remote_same_name_different_contents_is_never_replaced(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    same_size: bool,
+) -> None:
+    _fake_rclone(tmp_path, monkeypatch)
+    _check_same_name_is_never_replaced(tmp_path / "copy-target", monkeypatch, capsys, same_size)
+
+
+def _check_same_name_is_never_replaced(
+    remote: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    same_size: bool,
+) -> None:
+    with monkeypatch.context() as patch:
+        patch.delenv("MSA_BACKUP_COPY")
+        local = backup().path
+    remote.mkdir(exist_ok=True)
+    other = b"x" * local.stat().st_size if same_size else b"different content"
+    conflict = remote / local.name
+    conflict.write_bytes(other)
+    assert make_backup() == 1
+    reason = "內容和本機備份不同" if same_size else "已有同名但內容不同的備份，沒有覆蓋"
+    assert reason in capsys.readouterr().err
+    assert conflict.read_bytes() == other
+    assert latest_backup() == local
 
 
 def test_remote_same_file_skips_and_is_checked(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _fake_rclone(tmp_path, monkeypatch)
     first = backup(now=lambda: datetime(2026, 12, 31, 14, 5, 12, tzinfo=UTC))
     second = backup(now=lambda: datetime(2026, 12, 31, 14, 6, 12, tzinfo=UTC))
     assert second.skipped and second.path == first.path
+    assert first.copied and second.copied and second.copy_error is None
     assert (tmp_path / "copy-target" / first.path.name).read_bytes() == first.path.read_bytes()
+    assert make_backup() == 0
+    assert "已另存一份並核對內容。" in capsys.readouterr().out
 
 
 def test_remote_retains_three_matching_backups_and_preserves_other_files(
@@ -595,32 +692,117 @@ def test_remote_retains_three_matching_backups_and_preserves_other_files(
 ) -> None:
     _fake_rclone(tmp_path, monkeypatch)
     remote = tmp_path / "copy-target"
-    remote.mkdir()
-    old_names = [
-        "msa-20261229-010203.db.gz",
-        "msa-20261230-010203.db.gz",
-        "msa-20261231-010203.db.gz",
-    ]
-    old = [remote / name for name in old_names]
-    for path in old:
-        path.write_bytes(b"old")
-    unrelated = remote / "keep-me.txt"
-    unrelated.write_text("untouched", encoding="utf-8")
+    old = [_seed_remote_backup(remote, f"msa-202612{day}-010203.db.gz") for day in (29, 30, 31)]
+    unrelated = [remote / name for name in ("keep-me.txt", "msa-old.db.gz")]
+    for path in unrelated:
+        path.write_text("untouched", encoding="utf-8")
     backup(now=lambda: datetime(2026, 12, 31, 14, 5, 12, tzinfo=UTC))
     assert not old[0].exists()
     assert all(path.exists() for path in old[1:])
-    assert unrelated.read_text(encoding="utf-8") == "untouched"
+    assert all(path.read_text(encoding="utf-8") == "untouched" for path in unrelated)
     assert len(list(remote.glob("msa-????????-??????.db.gz"))) == 3
+
+
+def test_the_copy_just_saved_is_never_removed(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_rclone(tmp_path, monkeypatch)
+    remote = tmp_path / "copy-target"
+    newer = [_seed_remote_backup(remote, f"msa-2027010{day}-010203.db.gz") for day in (1, 2, 3)]
+    oldest = _seed_remote_backup(remote, "msa-20261201-010203.db.gz")
+    saved = backup(now=lambda: datetime(2026, 12, 31, 14, 5, 12, tzinfo=UTC))
+    assert saved.copied and saved.copy_error is None
+    assert (remote / saved.path.name).read_bytes() == saved.path.read_bytes()
+    assert all(path.exists() for path in newer)
+    assert not oldest.exists()
 
 
 def test_restore_downloads_latest_remote_backup_and_matches_all_tables(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _fake_rclone(tmp_path, monkeypatch)
-    created = backup(now=lambda: datetime(2026, 12, 31, 14, 5, 12, tzinfo=UTC))
+    _check_restore_from_remote()
+
+
+def _check_restore_from_remote() -> None:
+    created = backup()
+    assert created.copied
     expected = _snapshot(places.DATABASE)
     places.DATABASE.unlink()
     created.path.unlink()
     restored = restore()
     assert restored.source.name == created.path.name
     assert _snapshot(places.DATABASE) == expected
+
+
+def test_restore_failure_explains_without_the_destination(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_rclone(tmp_path, monkeypatch)
+    places.DATABASE.unlink()
+    assert main(["run", "--restore"]) == 1
+    shown = capsys.readouterr().err
+    assert "讀取目的地的清單時出錯：找不到目的地的資料夾。" in shown
+    assert str(tmp_path / "copy-target") not in shown
+    assert not places.DATABASE.exists()
+
+
+# 假的 rclone 只會照我們以為的方式運作。有安裝真的 rclone 時，用本機資料夾再驗一次。
+@pytest.fixture
+def real_rclone(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    if shutil.which("rclone") is None:
+        pytest.skip("沒有安裝 rclone")
+    for name in [name for name in os.environ if name.startswith("RCLONE_")]:
+        monkeypatch.delenv(name)
+    empty = tmp_path / "rclone.conf"  # 不讀使用者的設定，也就連不到任何雲端
+    empty.touch()
+    monkeypatch.setenv("RCLONE_CONFIG", str(empty))
+    remote = tmp_path / "copy-target"
+    monkeypatch.setenv("MSA_BACKUP_COPY", str(remote))
+    return remote
+
+
+@pytest.mark.parametrize("same_size", [False, True])
+def test_real_rclone_never_replaces_the_same_name(
+    real_rclone: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    same_size: bool,
+) -> None:
+    _check_same_name_is_never_replaced(real_rclone, monkeypatch, capsys, same_size)
+
+
+def test_real_rclone_skips_the_same_contents_with_another_time(real_rclone: Path) -> None:
+    first = backup()
+    saved = real_rclone / first.path.name
+    os.utime(saved, (1_700_000_000, 1_700_000_000))
+    assert first.copied and backup().copied
+    assert saved.stat().st_mtime == 1_700_000_000
+
+
+def test_real_rclone_keeps_three_and_restores(real_rclone: Path) -> None:
+    old = [_seed_remote_backup(real_rclone, f"msa-2026120{n}-010203.db.gz") for n in range(1, 4)]
+    unrelated = _seed_remote_backup(real_rclone, "keep-me.txt")
+    _check_restore_from_remote()
+    assert [path.exists() for path in old] == [False, True, True]
+    assert unrelated.exists()
+
+
+def test_real_rclone_finds_damage_in_an_encrypted_destination(
+    real_rclone: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hidden = subprocess.run(
+        ["rclone", "obscure", "only-for-this-test"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    options = f'remote="{real_rclone}",filename_encryption=off,password={hidden}'
+    monkeypatch.setenv("MSA_BACKUP_COPY", f":crypt,{options}:")
+    assert make_backup() == 0
+    (encrypted,) = real_rclone.iterdir()
+    before = encrypted.stat()
+    content = bytearray(encrypted.read_bytes())
+    content[len(content) // 2] ^= 0xFF
+    encrypted.write_bytes(content)
+    os.utime(encrypted, ns=(before.st_atime_ns, before.st_mtime_ns))
+    capsys.readouterr()
+    assert make_backup() == 1
+    assert "內容已損壞，或加密密碼不對" in capsys.readouterr().err
