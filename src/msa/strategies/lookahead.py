@@ -8,8 +8,8 @@
 from msa.naming import title
 from msa.strategies import LAYOUT, SOURCE_ORDER
 
-_ELITE = "六種期數設定依回測成績挑出，沒有記錄用到哪一期為止"
-_SAME_AS_ELITE = f"設定和 elite7 完全相同，{_ELITE}"
+_ELITE = "六種期數設定是根據較晚的回測成績挑出。查核細節：沒有記錄具體依據期號"
+_SAME_AS_ELITE = f"沿用 elite7 的設定。{_ELITE}"
 
 FUTURE: dict[str, dict[str, str]] = {
     "B649": {
@@ -18,7 +18,8 @@ FUTURE: dict[str, dict[str, str]] = {
         "legacy_biglotto__verify_elite7_claim__937afa8d6133": _SAME_AS_ELITE,
         "legacy_biglotto__predict_biglotto_elite7__eb46a9856446": _ELITE,
         "legacy_composite__quick_predict_5bet_ts3_markov_freqort": (
-            "收錄依據是 101000079 到 115000018 的成績，超過挑選期終點 115000011"
+            "設定是根據挑選期終點之後的結果才定下。查核期號：收錄依據 101000079 到 115000018；"
+            "當時挑選期終點 115000011"
         ),
     },
     "P638": {"power_biglotto_elite_7bet": f"沿用 B649 同一個方法的設定，{_ELITE}"},
@@ -29,8 +30,7 @@ FUTURE: dict[str, dict[str, str]] = {
 LATE_SELECTION: dict[str, dict[str, str]] = {
     "B649": {
         "b649_11_stream_equal_weight_number_consensus_v1": (
-            "11 個策略名單於 2026-09-10 定案，晚於挑選期終點 115000011，"
-            "沒有記錄當時只使用挑選期終點以前資料選出名單的依據"
+            "挑選期終點 115000011；11 個策略的名單定案日 2026-09-10"
         ),
     },
     "P638": {},
@@ -58,10 +58,13 @@ def no_rank_reason(category: str, name: str) -> str | None:
     """不能有名次的原因；空的代表可以排名。"""
     name = name.removesuffix(LAYOUT).removesuffix(SOURCE_ORDER)
     if why := LATE_SELECTION[category].get(name):
-        return f"參數用到未來資料：{why}"
+        return (
+            "名單定案太晚：這份名單太晚才定案，也沒有紀錄能證明當時只用挑選期終點以前的資料選出。"
+            f"查核細節：{why}"
+        )
     if why := FUTURE[category].get(name):
-        return f"參數用到未來資料：{why}"
+        return f"設定用到之後才有的資料：{why}"
     for used in USES[category].get(name, ()):
-        if no_rank_reason(category, used):
-            return f"使用「{title(used)}」的結果，它的參數用到未來資料"
+        if reason := no_rank_reason(category, used):
+            return f"設定用到之後才有的資料：這個策略用了「{title(used)}」的結果。{reason}"
     return None

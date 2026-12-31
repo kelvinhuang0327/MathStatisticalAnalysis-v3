@@ -137,10 +137,15 @@ test('換條件會重新讀取並記在網址，沒有同樣組數時改用最�
   expect(window.location.hash).toContain('category=P638')
 })
 
-test('增益欄位要按了才顯示', async () => {
+test('排行重點先顯示期望達標率與兩種增益，完整欄位可展開', async () => {
   await start()
-  expect(app.text()).not.toContain('結構增益')
-  await button('顯示結構與預測增益').trigger('click')
+  expect(app.get('.mobile-metrics').text()).toContain('期望達標率')
+  expect(app.get('.mobile-metrics').text()).toContain('結構增益')
+  expect(app.get('.mobile-metrics').text()).toContain('預測增益')
+  expect(app.get('table.ranking thead').text()).not.toContain('結構增益')
+  await button('顯示增益與運氣機率').trigger('click')
+  expect(app.get('table.ranking thead').text()).toContain('期望達標率')
+  expect(app.get('table.ranking thead').text()).toContain('結構增益')
   expect(app.get('table.ranking tbody tr').text()).toContain('▼−1.00')
 })
 
@@ -159,7 +164,7 @@ test('較慢的舊請求不會蓋掉新的結果', async () => {
 })
 
 test('沒有名次的策略在詳情與相關策略都說明原因', async () => {
-  const reason = '參數用到未來資料：依據超過挑選期終點'
+  const reason = '設定用到之後才有的資料：查核期號 115000011'
   const result = row(1, { rank: null, reason })
   answers['/api/strategies/B-0001'] = () => ({
     ...DETAIL,
@@ -183,6 +188,11 @@ test('詳情有各期間成績、走勢、分段與相關策略，按上一頁�
   expect(drawer.text()).toContain('期數不足 1,900 / 1,943')
   expect(drawer.text()).toContain('封存中，不顯示成績')
   expect(drawer.text()).toContain('method 1 k7')
+  expect(drawer.get('.mobile-metrics').text()).toContain('26.53%')
+  expect(drawer.get('.mobile-metrics').text()).toContain('15.00%')
+  expect(drawer.get('.mobile-metrics').text()).toContain('結構增益')
+  expect(drawer.get('.mobile-metrics').text()).toContain('預測增益')
+  expect(drawer.text()).toContain('預測增益落在運氣範圍內時，不能當成預測有效')
   await drawer.get('.chart').trigger('keydown', { key: 'ArrowLeft' })
   expect(drawer.get('.tip').text()).toContain('到 108000001，共 900 期')
   expect(asked.some((path) => path.includes('/periods'))).toBe(false)
@@ -234,7 +244,7 @@ test('只標示修正後機率低於 5% 的策略，並於顯示增益時列出�
     )
   await start()
   expect(app.text()).toContain('這張排行有 2 個策略超過運氣範圍。')
-  expect(app.text()).toContain('標示是和策略自己的期望達標率比，不代表達標率比其他策略高。')
+  expect(app.text()).toContain('這是看實際結果有沒有高過自己的排法期望，不代表達標率比其他策略高。')
   const rows = app.findAll('table.ranking tbody tr')
   expect(rows[0]!.text()).toContain('超過運氣範圍')
   expect(rows[1]!.text()).not.toContain('超過運氣範圍')
@@ -242,7 +252,7 @@ test('只標示修正後機率低於 5% 的策略，並於顯示增益時列出�
   expect(rows[3]!.text()).not.toContain('超過運氣範圍')
   expect(app.text()).not.toContain('運氣也能達到的機率')
 
-  await button('顯示結構與預測增益').trigger('click')
+  await button('顯示增益與運氣機率').trigger('click')
   expect(app.text()).toContain('運氣也能達到的機率')
   expect(rows[0]!.text()).toContain('2.20%')
   expect(rows[1]!.text()).toContain('5.00%')

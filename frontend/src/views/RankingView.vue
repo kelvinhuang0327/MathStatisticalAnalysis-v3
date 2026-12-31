@@ -109,6 +109,9 @@ const close = () => set({ strategy: null })
           – {{ ranking.data.value.last }}）比較。</span
         >
       </p>
+      <p class="gain-explainer">
+        結構增益是這種排法的期望達標率比隨機排法高多少；預測增益是實際達標率比這種排法的期望高多少。預測增益還要對照運氣範圍，不能只看增益就認定策略有預測力。
+      </p>
 
       <template v-if="ranked.length">
         <p class="luck-summary">
@@ -117,10 +120,41 @@ const close = () => set({ strategy: null })
           </template>
           <template v-else>
             這張排行有 <strong>{{ ranking.data.value.beyond_luck }}</strong> 個策略超過運氣範圍。
-            <span class="soft">標示是和策略自己的期望達標率比，不代表達標率比其他策略高。</span>
+            <span class="soft">這是看實際結果有沒有高過自己的排法期望，不代表達標率比其他策略高。</span>
           </template>
         </p>
-        <div class="scroll-x">
+        <div class="mobile-metrics" aria-label="排行重點">
+          <article v-for="row in visible" :key="row.code" class="metric-card">
+            <div class="metric-heading">
+              <div class="metric-name">
+                <span class="soft">第 {{ row.rank }} 名</span>
+                <button type="button" class="link" @click="open(row.code)">{{ row.title }}</button>
+                <span class="soft code">{{ row.code }}</span>
+              </div>
+              <span v-if="beyondLuck(row.luck_chance)" class="beyond-luck">超過運氣範圍</span>
+            </div>
+            <dl class="metric-grid">
+              <div>
+                <dt>實際達標率</dt>
+                <dd>{{ percent(row.rate) }}</dd>
+              </div>
+              <div>
+                <dt>期望達標率</dt>
+                <dd>{{ percent(row.expected) }}</dd>
+              </div>
+              <div>
+                <dt>結構增益</dt>
+                <dd><GainValue :value="row.structure_gain" /></dd>
+              </div>
+              <div>
+                <dt>預測增益</dt>
+                <dd><GainValue :value="row.prediction_gain" /></dd>
+              </div>
+            </dl>
+          </article>
+        </div>
+        <p class="table-help">完整欄位在下表；左右滑動可查看名次、達標期數、差值與運氣機率。</p>
+        <div class="scroll-x ranking-scroll" role="region" aria-label="策略排行完整欄位" tabindex="0">
           <table class="ranking">
             <thead>
               <tr>
@@ -128,6 +162,7 @@ const close = () => set({ strategy: null })
                 <th scope="col">策略</th>
                 <th scope="col" class="number">達標期數</th>
                 <th scope="col" class="number">達標率</th>
+                <th scope="col" class="number">期望達標率</th>
                 <th scope="col" class="number">差值</th>
                 <template v-if="gains">
                   <th scope="col" class="number">結構增益</th>
@@ -150,6 +185,7 @@ const close = () => set({ strategy: null })
                 </td>
                 <td class="number">{{ row.successes }}</td>
                 <td class="number">{{ percent(row.rate) }}</td>
+                <td class="number">{{ percent(row.expected) }}</td>
                 <td class="number"><GainValue :value="row.difference" /></td>
                 <template v-if="gains">
                   <td class="number"><GainValue :value="row.structure_gain" /></td>
@@ -170,7 +206,7 @@ const close = () => set({ strategy: null })
             {{ everything ? `只看前 ${Math.min(TOP, distinct.length)} 個` : `顯示全部 ${ranked.length} 個` }}
           </button>
           <button type="button" class="quiet" :aria-pressed="gains" @click="gains = !gains">
-            {{ gains ? '隱藏增益' : '顯示結構與預測增益' }}
+            {{ gains ? '隱藏詳細欄位' : '顯示增益與運氣機率' }}
           </button>
         </p>
         <p class="soft luck-note">
@@ -221,6 +257,11 @@ const close = () => set({ strategy: null })
 
 .luck-note {
   margin: 0 0 12px;
+}
+
+.gain-explainer {
+  margin: 0 0 16px;
+  color: var(--ink-soft);
 }
 
 .beyond-luck {

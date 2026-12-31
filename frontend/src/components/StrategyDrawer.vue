@@ -51,7 +51,41 @@ function outside(event: MouseEvent) {
 
         <h3>成績</h3>
         <p v-for="reason in unranked" :key="reason ?? ''" class="reason">沒有名次：{{ reason }}</p>
-        <div class="scroll-x">
+        <div class="mobile-metrics" aria-label="各期間成績重點">
+          <article v-for="item in data.windows" :key="item.window" class="metric-card">
+            <div class="metric-heading">
+              <strong>{{ item.label }}</strong>
+              <span class="soft">
+                {{ item.result.rank === null ? '沒有名次' : `${item.result.rank} / ${item.ranked} 名` }}
+              </span>
+            </div>
+            <p v-if="item.result.rate === null" class="reason">{{ item.result.reason }}</p>
+            <dl v-else class="metric-grid">
+              <div>
+                <dt>實際達標率</dt>
+                <dd>{{ percent(item.result.rate) }}</dd>
+              </div>
+              <div>
+                <dt>期望達標率</dt>
+                <dd>{{ percent(item.result.expected) }}</dd>
+              </div>
+              <div>
+                <dt>結構增益</dt>
+                <dd><GainValue :value="item.result.structure_gain" /></dd>
+              </div>
+              <div>
+                <dt>預測增益</dt>
+                <dd><GainValue :value="item.result.prediction_gain" /></dd>
+              </div>
+              <div>
+                <dt>運氣範圍</dt>
+                <dd>±{{ (item.margin * 100).toFixed(2) }} 個百分點</dd>
+              </div>
+            </dl>
+          </article>
+        </div>
+        <p class="table-help">完整欄位在下表；左右滑動可查看名次、基準、差值與運氣範圍。</p>
+        <div class="scroll-x detail-scroll" role="region" aria-label="策略各期間完整欄位" tabindex="0">
           <table>
             <thead>
               <tr>
@@ -87,7 +121,7 @@ function outside(event: MouseEvent) {
           </table>
         </div>
         <p class="soft">
-          差值＝結構增益＋預測增益，單位是百分點。結構增益來自組合排得較分散，可以精確算出；預測增益落在運氣範圍內時，不能當成預測有效。
+          結構增益是排法的期望達標率比隨機高多少；預測增益是實際達標率比排法期望高多少。預測增益落在運氣範圍內時，不能當成預測有效。
         </p>
 
         <h3>累積走勢</h3>
