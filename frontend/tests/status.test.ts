@@ -92,5 +92,7 @@ test('更新到哪一期與還沒計算放在最前面', async () => {
   const view = await show()
   const heads = view.find('table').findAll('th').map((cell) => cell.text())
   expect(heads.slice(0, 3)).toEqual(['類別', '更新到', '還沒計算'])
+  expect(view.get('[role="region"][aria-label="各類別資料完整欄位"]').attributes('tabindex')).toBe('0')
+  expect(view.get('[role="region"][aria-label="切換後追蹤完整欄位"]').attributes('tabindex')).toBe('0')
   view.unmount()
 })
