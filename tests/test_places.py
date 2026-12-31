@@ -6,7 +6,18 @@ from pathlib import Path
 import pytest
 
 from msa import places
-from msa.places import MAIN, PUBLIC, ROOT, PlaceError, misplaced, publish, stray, table, working
+from msa.places import (
+    MAIN,
+    PUBLIC,
+    ROOT,
+    PlaceError,
+    misplaced,
+    publish,
+    publish_backup,
+    stray,
+    table,
+    working,
+)
 from public_safety import check_copies, check_worktrees
 
 
@@ -60,6 +71,7 @@ def test_only_known_local_files_are_accepted() -> None:
     known = [
         "data/msa.db", "data/msa.db-wal", "data/backup/msa-20270101.db.gz", "data/upload/期次.csv",
         "data/warm/ranking/12.warm", "work/convert/msa.db", "work/convert/lock",
+        "work/backup/copy.db", "work/backup/lock",
         ".venv/bin/python", "frontend/node_modules/a/b.js", "src/msa/__pycache__/a.pyc",
         ".DS_Store", ".claude/worktrees/a/README.md",
     ]  # fmt: skip
@@ -72,7 +84,7 @@ def test_only_known_local_files_are_accepted() -> None:
 
 
 def test_only_two_modules_create_files() -> None:
-    """places.py 決定位置，store.py 在指定的位置建立資料庫。其他程式都不能自己寫檔。"""
+    """places.py 決定位置，store.py 建立資料庫，backup.py 只在指定暫存資料夾寫檔。"""
     creating = re.compile(
         r"mkdir|makedirs|tempfile|write_text|write_bytes|\.touch\(|shutil\.(?:copy|move)"
         r"|\.rename\(|os\.replace|__file__|open\([^)]*[\"'][rb]*[wax]"
@@ -80,11 +92,20 @@ def test_only_two_modules_create_files() -> None:
     found = [
         f"{path.relative_to(ROOT)}:{number}"
         for path in sorted((ROOT / "src").rglob("*.py"))
-        if path.relative_to(ROOT / "src" / "msa").as_posix() not in ("places.py", "store.py")
+        if path.relative_to(ROOT / "src" / "msa").as_posix()
+        not in ("places.py", "store.py", "backup.py")
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
         if creating.search(line)
     ]
     assert found == []
+    managing = re.compile(
+        r"mkdir|makedirs|tempfile|write_text|write_bytes|\.touch\(|shutil\.(?:copy|move)"
+        r"|\.rename\(|os\.replace|__file__"
+    )
+    backup_text = (ROOT / "src" / "msa" / "backup.py").read_text(encoding="utf-8")
+    assert [
+        number for number, line in enumerate(backup_text.splitlines(), 1) if managing.search(line)
+    ] == []
 
 
 def test_nothing_depends_on_the_old_system_except_the_command() -> None:
@@ -156,6 +177,26 @@ def test_publishing_never_replaces_the_database(main: Path) -> None:
     assert (main / "data" / "msa.db").read_text(encoding="utf-8") == "1"
     assert not (main / "first").exists()
     assert (main / "second").exists()
+
+
+def test_backup_folder_and_publish_backup(main: Path) -> None:
+    assert places.backup_folder() == main / "data" / "backup"
+    first = main / "first.gz"
+    second = main / "second.gz"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    saved_first = publish_backup(first, "msa-20261231-120000.db.gz")
+    assert saved_first.read_bytes() == b"first"
+    assert not first.exists()
+    saved_second = publish_backup(second, "msa-20261231-130000.db.gz")
+    assert saved_second.read_bytes() == b"second"
+    assert not saved_first.exists()
+    assert list(places.backup_folder().iterdir()) == [saved_second]
+    with pytest.raises(ValueError, match="不合規範"):
+        publish_backup(second, "other.db.gz")
+    with working("backup") as folder:
+        assert folder == main / "work" / "backup"
+    assert not (main / "work" / "backup").exists()
 
 
 def test_a_worktree_uses_the_data_of_the_main_folder(tmp_path: Path) -> None:

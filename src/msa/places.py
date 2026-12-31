@@ -5,7 +5,9 @@
 - 程式要建立資料夾，只能透過這個模組。
 """
 
+import errno
 import fcntl
+import os
 import re
 import shutil
 from collections.abc import Iterable, Iterator
@@ -69,7 +71,7 @@ LOCAL = (
         ("msa.db", "msa.db-wal", "msa.db-shm", "msa.db-journal"),
         "唯一的正式資料庫。核對過才會放進來",
     ),
-    Place("data/backup/", ("msa-*.db.gz",), "正式資料庫的備份，只留最新一份（階段 10）"),
+    Place("data/backup/", ("msa-*.db.gz",), "正式資料庫的備份，只留最新一份"),
     Place("data/warm/ranking/", ("*.warm",), "排行用的暖機狀態，只算到挑選期終點（階段 10）"),
     Place("data/warm/next/", ("*.warm",), "預測下一期用的暖機狀態，排行不能讀（階段 10）"),
     Place("data/upload/", ("*",), "你放進來的期次檔案。程式只讀，不改也不刪"),
@@ -79,6 +81,7 @@ LOCAL = (
 WORK = {
     "convert": "把舊正式庫轉進新資料庫",
     "backfill": "補算缺少的期數",
+    "backup": "備份與還原正式資料庫",
     "import": "轉入等待匯入的結果（階段 12）",
 }
 
@@ -150,6 +153,10 @@ DATABASE = MAIN / "data" / "msa.db"
 UPLOAD = MAIN / "data" / "upload"
 
 
+def backup_folder() -> Path:
+    return MAIN / "data" / "backup"
+
+
 class PlaceError(Exception):
     """現在不能使用這個位置，訊息直接顯示給使用者。"""
 
@@ -189,11 +196,56 @@ def work_states() -> dict[str, bool]:
     return states
 
 
-def publish(finished: Path) -> None:
+def publish(finished: Path, destination: Path | None = None) -> None:
     """把核對過的資料庫放到正式位置。已經有正式資料庫時拒絕，不覆蓋。"""
-    DATABASE.parent.mkdir(exist_ok=True)
+    target = DATABASE if destination is None else destination
+    target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        DATABASE.hardlink_to(finished)  # 目的地已存在時會失敗，不會蓋掉
+        target.hardlink_to(finished)  # 目的地已存在時會失敗，不會蓋掉
     except FileExistsError:
         raise PlaceError("已經有正式資料庫，不會覆蓋。") from None
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            raise PlaceError("已經有正式資料庫，不會覆蓋。") from None
+        try:
+            with os.fdopen(fd, "wb") as out, finished.open("rb") as src:
+                shutil.copyfileobj(src, out)
+                out.flush()
+                os.fsync(out.fileno())
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
     finished.unlink()
+
+
+def publish_backup(finished: Path, name: str, folder: Path | None = None) -> Path:
+    """把核對過的備份放進 data/backup/，放好之後才刪掉前一份。"""
+    if "/" in name or not re.fullmatch(r"msa-.+\.db\.gz", name):
+        raise ValueError(f"備份檔名不合規範：{name}")
+    directory = backup_folder() if folder is None else folder
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / name
+    previous = [path for path in directory.glob("msa-*.db.gz") if path != target]
+    try:
+        os.replace(finished, target)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        staged = directory / f".{name}.tmp"
+        try:
+            with finished.open("rb") as src, staged.open("wb") as out:
+                shutil.copyfileobj(src, out)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(staged, target)
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+        finished.unlink()
+    for old in previous:
+        old.unlink(missing_ok=True)
+    return target
