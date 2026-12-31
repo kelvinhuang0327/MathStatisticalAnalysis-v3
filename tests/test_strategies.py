@@ -424,8 +424,9 @@ LISTED = (
     "b649.wave5:_elite_seven_portfolio",
     "b649.composite_quick_predict_5bet:BigLottoCompositeQuickPredict5BetAdapter",
     "shared.portable_wave4:_elite_7bet",
+    "b649.source_wave29:_source_rows",
 )
-"""參數用到未來資料的三支程式。"""
+"""參數用到未來資料的四支程式。"""
 
 
 def _used(value: object) -> list[object]:
@@ -479,7 +480,7 @@ def test_strategies_running_a_listed_program_are_listed() -> None:
     names |= {(c, name + LAYOUT) for c, name in names if not name.endswith(LAYOUT)}
     using = {key for key in names if _programs(*key) & listed}
     assert using == {key for key in names if no_rank_reason(*key)}
-    assert len(using) == 12
+    assert len([name for _, name in using if not name.endswith(LAYOUT)]) == 8
 
 
 def test_only_earlier_periods_are_accepted(history: dict[str, tuple[Draw, ...]]) -> None:

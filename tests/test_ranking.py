@@ -133,6 +133,8 @@ NO_RANK = {
         "legacy_composite__quick_predict_5bet_ts3_markov_freqort_layout",
         "research_k5_switch_r9_orthogonal_quick_251",
         "research_k5_switch_r9_orthogonal_quick_251_layout",
+        "legacy_biglotto__backtest_biglotto_7bet_optimized__2881417de6f8",
+        "legacy_biglotto__verify_elite7_claim__937afa8d6133",
     ),
     "P638": ("power_biglotto_elite_7bet", "power_biglotto_elite_7bet_layout"),
     "T539": ("t539_biglotto_elite_7bet", "t539_biglotto_elite_7bet_layout"),
