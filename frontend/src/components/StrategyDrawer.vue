@@ -2,7 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 
 import { useRequest, type StrategyPage } from '../api'
-import { percent } from '../format'
+import { percent, probability } from '../format'
+import GainExplanation from './GainExplanation.vue'
 import GainValue from './GainValue.vue'
 import PeriodRecords from './PeriodRecords.vue'
 import ProblemNote from './ProblemNote.vue'
@@ -51,6 +52,7 @@ function outside(event: MouseEvent) {
 
         <h3>成績</h3>
         <p v-for="reason in unranked" :key="reason ?? ''" class="reason">沒有名次：{{ reason }}</p>
+        <GainExplanation />
         <div class="mobile-metrics" aria-label="各期間成績重點">
           <article v-for="item in data.windows" :key="item.window" class="metric-card">
             <div class="metric-heading">
@@ -71,20 +73,30 @@ function outside(event: MouseEvent) {
               </div>
               <div>
                 <dt>結構增益</dt>
-                <dd><GainValue :value="item.result.structure_gain" /></dd>
+                <dd>
+                  <GainValue :value="item.result.structure_gain" />
+                  <span v-if="item.result.structure_gain !== null"> 個百分點</span>
+                </dd>
               </div>
               <div>
                 <dt>預測增益</dt>
-                <dd><GainValue :value="item.result.prediction_gain" /></dd>
+                <dd>
+                  <GainValue :value="item.result.prediction_gain" />
+                  <span v-if="item.result.prediction_gain !== null"> 個百分點</span>
+                </dd>
               </div>
               <div>
-                <dt>運氣範圍</dt>
+                <dt>隨機基準浮動約</dt>
                 <dd>±{{ (item.margin * 100).toFixed(2) }} 個百分點</dd>
+              </div>
+              <div>
+                <dt>修正後運氣機率</dt>
+                <dd>{{ probability(item.result.luck_chance) }}</dd>
               </div>
             </dl>
           </article>
         </div>
-        <p class="table-help">完整欄位在下表；左右滑動可查看名次、基準、差值與運氣範圍。</p>
+        <p class="table-help">完整欄位在下表；左右滑動可查看名次、基準與差值。</p>
         <div class="scroll-x detail-scroll" role="region" aria-label="策略各期間完整欄位" tabindex="0">
           <table>
             <thead>
@@ -96,13 +108,14 @@ function outside(event: MouseEvent) {
                 <th scope="col" class="number">差值</th>
                 <th scope="col" class="number">結構增益</th>
                 <th scope="col" class="number">預測增益</th>
-                <th scope="col" class="number">運氣範圍</th>
+                <th scope="col" class="number">隨機基準浮動約</th>
+                <th scope="col" class="number">修正後運氣機率</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="item in data.windows" :key="item.window">
                 <th scope="row">{{ item.label }}</th>
-                <td v-if="item.result.rate === null" colspan="7" class="reason">
+                <td v-if="item.result.rate === null" colspan="8" class="reason">
                   {{ item.result.reason }}
                 </td>
                 <template v-else>
@@ -115,15 +128,12 @@ function outside(event: MouseEvent) {
                   <td class="number"><GainValue :value="item.result.structure_gain" /></td>
                   <td class="number"><GainValue :value="item.result.prediction_gain" /></td>
                   <td class="number">±{{ (item.margin * 100).toFixed(2) }}</td>
+                  <td class="number">{{ probability(item.result.luck_chance) }}</td>
                 </template>
               </tr>
             </tbody>
           </table>
         </div>
-        <p class="soft">
-          結構增益是排法的期望達標率比隨機高多少；預測增益是實際達標率比排法期望高多少。預測增益落在運氣範圍內時，不能當成預測有效。
-        </p>
-
         <h3>累積走勢</h3>
         <TrendChart v-if="data.curve.length" :curve="data.curve" />
         <p v-else class="empty">有成績的期數太少，還畫不出走勢。</p>
