@@ -197,6 +197,31 @@ def _intake_status(updated: Updated) -> IntakeStatus:
     )
 
 
+def _pending_conflicts(incoming: Intake) -> tuple[Conflict, ...]:
+    """讀跨程序保存的衝突。"""
+    return incoming.pending_conflicts()
+
+
+def _current_intake_status(incoming: Intake) -> IntakeStatus | None:
+    pending = _pending_conflicts(incoming)
+    latest = incoming.latest
+    if latest is None and not pending:
+        return None
+    return _intake_status(
+        Updated(
+            added=latest.added if latest else {},
+            conflicts=pending,
+            gaps=latest.gaps if latest else {},
+            problems=latest.problems if latest else (),
+        )
+    )
+
+
+def _require_no_pending_conflicts(incoming: Intake) -> None:
+    if _pending_conflicts(incoming):
+        raise HTTPException(409, "有期次內容尚待處理。請先在系統狀態頁檢查並選擇。")
+
+
 def _backfill_status(runner: Runner) -> BackfillStatus:
     progress = runner.progress
     return BackfillStatus(
@@ -217,7 +242,7 @@ def create_app(
     intake: Intake | None = None,
 ) -> FastAPI:
     working = runner or Runner()
-    incoming = intake or Intake()
+    incoming = intake if intake is not None else Intake(database=database)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -427,11 +452,12 @@ def create_app(
                 for purpose, running in work_states().items()
             ],
             backfill=_backfill_status(working),
-            intake=_intake_status(incoming.latest) if incoming.latest else None,
+            intake=_current_intake_status(incoming),
         )
 
     @app.post("/api/backfill", status_code=202)
     def start_backfill() -> BackfillStatus:
+        _require_no_pending_conflicts(incoming)
         try:
             working.start()
         except BackfillError as error:
@@ -449,7 +475,7 @@ def create_app(
         working.close()
         try:
             updated = action()
-            resume = True
+            resume = not _pending_conflicts(incoming)
         except (IntakeError, StoreError, places.PlaceError) as error:
             raise HTTPException(409, str(error)) from error
         finally:
@@ -468,10 +494,12 @@ def create_app(
 
     @app.post("/api/update")
     def update() -> IntakeStatus:
+        _require_no_pending_conflicts(incoming)
         return change(incoming.update)
 
     @app.post("/api/periods")
     def enter(content: PeriodContent) -> IntakeStatus:
+        _require_no_pending_conflicts(incoming)
         item = checked(content)
         return change(lambda: incoming.enter(item))
 

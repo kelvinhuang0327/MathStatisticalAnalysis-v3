@@ -15,10 +15,11 @@ from msa.api import TAIWAN, create_app
 from msa.chance import random_chance
 from msa.details import CURVE_SKIPS, curve, find
 from msa.groups import pack, pack_outcome
+from msa.intake import Conflict, Found, Updated
 from msa.periods import BOUNDARIES
 from msa.ranking import Window, margin, rank
 from msa.scoring import score_version
-from msa.store import SCHEMA, State, Store
+from msa.store import SCHEMA, PendingConflict, PendingOption, State, Store
 from msa.wording import scan_text
 
 TOTAL = 320
@@ -365,3 +366,143 @@ def test_screens_cannot_write(database: Path) -> None:
     store = Store(database, read_only=True)
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         store.db.execute("DELETE FROM score")
+
+
+def test_status_reads_pending_conflicts_from_the_database_argument(
+    tmp_path: Path, database: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stored = ("2026-12-31", pack_outcome("T539", [1, 2, 3, 4, 5]))
+    option = PendingOption(
+        "2026-12-31", pack_outcome("T539", [6, 7, 8, 9, 10]), "官方網站"
+    )
+    store = Store(database)
+    store.remember_conflicts(
+        [PendingConflict("T539", END, stored, (option,), True)]
+    )
+    store.close()
+
+    other_database = tmp_path / "other-store"
+    Store(other_database, create=True).close()
+    monkeypatch.setattr(api.places, "DATABASE", other_database)
+
+    client = TestClient(create_app(tmp_path, database), base_url="http://127.0.0.1")
+    body = client.get("/api/status").json()
+
+    assert body["intake"]["added"] == {}
+    assert body["intake"]["conflicts"] == [
+        {
+            "category": "T539",
+            "period": END,
+            "fixed": True,
+            "options": [
+                {
+                    "category": "T539",
+                    "period": END,
+                    "date": "2026-12-31",
+                    "numbers": [1, 2, 3, 4, 5],
+                    "second": None,
+                    "source": "目前使用的",
+                },
+                {
+                    "category": "T539",
+                    "period": END,
+                    "date": "2026-12-31",
+                    "numbers": [6, 7, 8, 9, 10],
+                    "second": None,
+                    "source": "官方網站",
+                },
+            ],
+        }
+    ]
+
+
+def test_pending_conflicts_block_update_entry_and_backfill_but_allow_choice(
+    tmp_path: Path, database: Path
+) -> None:
+    stored = ("2026-12-31", pack_outcome("T539", [1, 2, 3, 4, 5]))
+    candidate = Found("T539", END, "2026-12-31", stored[1], "官方網站")
+    conflict = Conflict("T539", END, stored, (candidate,), True)
+    second_stored = ("2026-12-30", pack_outcome("T539", [6, 7, 8, 9, 10]))
+    second_candidate = Found("T539", END - 1, second_stored[0], second_stored[1], "上傳資料夾")
+    second_conflict = Conflict("T539", END - 1, second_stored, (second_candidate,), True)
+
+    class PendingIntake:
+        latest = None
+
+        def __init__(self) -> None:
+            self.pending = (conflict, second_conflict)
+            self.updated = 0
+            self.chosen: list[tuple[str, int, tuple[str, int]]] = []
+
+        def pending_conflicts(self) -> tuple[Conflict, ...]:
+            return self.pending
+
+        def update(self) -> Updated:
+            self.updated += 1
+            return Updated({}, self.pending, {}, ())
+
+        def enter(self, _item: Found) -> Updated:
+            self.updated += 1
+            return Updated({}, self.pending, {}, ())
+
+        def choose(self, category: str, period: int, content: tuple[str, int]) -> Updated:
+            self.chosen.append((category, period, content))
+            self.pending = tuple(item for item in self.pending if item.period != period)
+            return Updated({}, self.pending, {}, ())
+
+    class PendingRunner:
+        running = False
+        stopping = False
+        progress = None
+        error = None
+
+        def __init__(self) -> None:
+            self.started = 0
+            self.closed = 0
+
+        def start(self) -> None:
+            self.started += 1
+
+        def close(self) -> None:
+            self.closed += 1
+
+    intake = PendingIntake()
+    runner = PendingRunner()
+    client = TestClient(
+        create_app(tmp_path, database, runner=runner, intake=intake),
+        base_url="http://127.0.0.1",
+    )
+    headers = {"X-MSA": "1"}
+    content = {
+        "category": "T539",
+        "period": END,
+        "date": stored[0],
+        "numbers": [1, 2, 3, 4, 5],
+        "second": None,
+    }
+
+    update = client.post("/api/update", headers=headers)
+    enter = client.post("/api/periods", json=content, headers=headers)
+    backfill = client.post("/api/backfill", headers=headers)
+    assert [response.status_code for response in (update, enter, backfill)] == [409, 409, 409]
+    assert all("尚待處理" in response.json()["detail"] for response in (update, enter, backfill))
+    assert intake.updated == 0
+    assert runner.started == 0
+
+    chosen = client.post("/api/choices", json=content, headers=headers)
+    assert chosen.status_code == 200
+    assert intake.chosen == [("T539", END, stored)]
+    assert len(chosen.json()["conflicts"]) == 1
+    assert runner.started == 0
+
+    second_content = {
+        "category": "T539",
+        "period": END - 1,
+        "date": second_stored[0],
+        "numbers": [6, 7, 8, 9, 10],
+        "second": None,
+    }
+    chosen = client.post("/api/choices", json=second_content, headers=headers)
+    assert chosen.status_code == 200
+    assert not chosen.json()["conflicts"]
+    assert runner.started == 1

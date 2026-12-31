@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import type { SystemStatus } from '../src/api'
+import type { Intake, SystemStatus } from '../src/api'
 import StatusView from '../src/views/StatusView.vue'
 
 const status: SystemStatus = {
@@ -56,5 +56,45 @@ test('讀不到備份資料夾時其餘狀態仍顯示', async () => {
   expect(view.text()).toContain('無法讀取備份資料夾')
   expect(view.text()).toContain('第 1 天，共 14 天')
   expect(view.text()).toContain('資料庫')
+  view.unmount()
+})
+
+test('跨程序待處理衝突會顯示並停用更新、手動加入與補算', async () => {
+  const intake: Intake = {
+    added: {},
+    gaps: {},
+    problems: [],
+    conflicts: [
+      {
+        category: 'T539',
+        period: 115000102,
+        fixed: false,
+        options: [
+          {
+            category: 'T539',
+            period: 115000102,
+            date: '2026-12-31',
+            numbers: [1, 2, 3, 4, 5],
+            second: null,
+            source: '官方網站',
+          },
+        ],
+      },
+    ],
+  }
+  const view = await show({ intake })
+
+  expect(view.text()).toContain('有期次內容尚待處理')
+  expect(view.get('button').text()).toBe('更新到最新')
+  expect(view.get('button').element).toHaveProperty('disabled', true)
+  const conflictChoice = view.findAll('button').find((button) => button.text() === '用這個')
+  expect(conflictChoice?.element).toHaveProperty('disabled', false)
+  const backfill = view.findAll('button').find((button) => button.text() === '補算')
+  expect(backfill?.element).toHaveProperty('disabled', true)
+
+  await view.get('summary').trigger('click')
+  await flushPromises()
+  const manual = view.findAll('button').find((button) => button.text() === '加入')
+  expect(manual?.element).toHaveProperty('disabled', true)
   view.unmount()
 })

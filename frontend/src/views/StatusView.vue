@@ -25,6 +25,7 @@ const missing = computed(
 const waiting = computed(
   () => data.value?.categories.reduce((sum, item) => sum + item.waiting, 0) ?? 0,
 )
+const hasPendingConflicts = computed(() => (data.value?.intake?.conflicts.length ?? 0) > 0)
 const remaining = computed(() => {
   const parts = []
   if (missing.value) parts.push(`還有 ${missing.value.toLocaleString()} 筆沒有計算`)
@@ -96,6 +97,10 @@ onUnmounted(() => window.clearTimeout(timer))
 
     <PeriodIntake :status="data" @changed="load" />
 
+    <p v-if="hasPendingConflicts" class="notice" role="alert">
+      有期次內容尚待處理。請先檢查上方資料；處理完成前不能更新、手動加入或補算。
+    </p>
+
     <h2>補算</h2>
     <template v-if="data.backfill.running">
       <p role="status">
@@ -113,7 +118,13 @@ onUnmounted(() => window.clearTimeout(timer))
       </p>
     </template>
     <p v-else class="actions">
-      <button type="button" :disabled="remaining === null" @click="change('POST')">補算</button>
+      <button
+        type="button"
+        :disabled="remaining === null || hasPendingConflicts"
+        @click="change('POST')"
+      >
+        補算
+      </button>
       <span class="soft">{{ remaining ?? '啟用中的策略每一期都算過了。' }}</span>
     </p>
     <p v-if="refused ?? data.backfill.error" class="notice" role="alert">
