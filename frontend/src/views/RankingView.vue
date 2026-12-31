@@ -117,6 +117,7 @@ const close = () => set({ strategy: null })
           </template>
           <template v-else>
             這張排行有 <strong>{{ ranking.data.value.beyond_luck }}</strong> 個策略超過運氣範圍。
+            <span class="soft">標示是和策略自己的期望達標率比，不代表達標率比其他策略高。</span>
           </template>
         </p>
         <div class="scroll-x">

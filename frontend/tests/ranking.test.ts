@@ -217,6 +217,7 @@ test('沒有策略超過運氣範圍時顯示提示與 1/20 說明', async () =>
   expect(app.text()).toContain('這張排行沒有策略超過運氣範圍，名次先後可能只是碰巧。')
   expect(app.text()).toContain('就算全部策略都沒有預測能力，平均每 20 張排行也會有 1 張出現這個標示。')
   expect(app.findAll('.beyond-luck')).toHaveLength(0)
+  expect(app.text()).not.toContain('標示是和策略自己的期望達標率比')
 })
 
 test('只標示修正後機率低於 5% 的策略，並於顯示增益時列出機率欄', async () => {
@@ -233,6 +234,7 @@ test('只標示修正後機率低於 5% 的策略，並於顯示增益時列出�
     )
   await start()
   expect(app.text()).toContain('這張排行有 2 個策略超過運氣範圍。')
+  expect(app.text()).toContain('標示是和策略自己的期望達標率比，不代表達標率比其他策略高。')
   const rows = app.findAll('table.ranking tbody tr')
   expect(rows[0]!.text()).toContain('超過運氣範圍')
   expect(rows[1]!.text()).not.toContain('超過運氣範圍')
