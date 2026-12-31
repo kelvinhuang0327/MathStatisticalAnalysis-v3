@@ -113,6 +113,7 @@ class RelatedStrategy(BaseModel):
 class StrategyPage(BaseModel):
     code: str
     title: str
+    about: str | None
     category: str
     groups: int
     windows: list[WindowResult]

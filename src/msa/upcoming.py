@@ -122,7 +122,7 @@ def levels(store: Store, category: str) -> Levels:
             continue
         expected = Fraction(int(ways), total)
         candidates.setdefault(size, []).append(
-            (expected, str(code), title(str(name)), no_rank_reason(category, str(name)))
+            (expected, str(code), title(category, str(name)), no_rank_reason(category, str(name)))
         )
 
     result = []
@@ -309,7 +309,7 @@ def plan(
             grouped.setdefault(bytes(blob), []).append(
                 StrategyEntry(
                     code=str(code),
-                    title=title(str(name)),
+                    title=title(category, str(name)),
                     reason=no_rank_reason(category, str(name)),
                 )
             )

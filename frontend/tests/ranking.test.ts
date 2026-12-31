@@ -64,6 +64,7 @@ const DETAIL: StrategyPage = {
   ],
   segments: [{ phase: '保留期', first: 115000012, last: 115000111, note: '封存中，不顯示成績' }],
   related: [{ relation: '不同組數', groups: 7, result: row(30, { title: 'method 1 k7' }) }],
+  about: '依近期次數取前六號。',
 }
 
 const RECORDS = {
@@ -189,6 +190,7 @@ test('詳情有各期間成績、走勢、分段與相關策略，按上一頁�
   await app.get('table.ranking tbody button').trigger('click')
   await flushPromises()
   const drawer = app.get('dialog')
+  expect(drawer.text()).toContain('依近期次數取前六號。')
   expect(drawer.text()).toContain('期數不足 1,900 / 1,943')
   expect(drawer.text()).toContain('封存中，不顯示成績')
   expect(drawer.text()).toContain('method 1 k7')

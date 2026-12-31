@@ -48,6 +48,7 @@ function outside(event: MouseEvent) {
       <template v-else>
         <h2>{{ data.title }}</h2>
         <p class="soft">{{ data.code }} · {{ data.category }} · {{ data.groups }} 組</p>
+        <p v-if="data.about">{{ data.about }}</p>
 
         <h3>成績</h3>
         <p v-for="reason in unranked" :key="reason ?? ''" class="reason">沒有名次：{{ reason }}</p>

@@ -2,6 +2,7 @@
 
 import re
 
+from msa.names import METHODS, STRATEGIES
 from msa.wording import scan_text
 
 _HASH = re.compile(r"_[0-9a-f]{12}(?=_|$)")
@@ -14,6 +15,8 @@ _CATEGORY = re.compile(
 _FILLER = {"legacy", "research", "predict", "backtest"}
 STRUCTURED = "_layout"
 """結構版：沿用原始版選的號碼，改用已知最好的分組方式。"""
+SOURCE_ORDERED = "__source_order_v1"
+"""期序版：照原始程式判斷期次先後的方式，執行同一個做法。"""
 
 
 def _words(name: str) -> list[str]:
@@ -26,13 +29,37 @@ def _core(name: str) -> str:
     return _CATEGORY.sub("", _GROUPS.sub("", text))
 
 
-def title(name: str) -> str:
-    text = _core(name)
+def _known(category: str, name: str) -> tuple[str, str] | None:
+    base = name.removesuffix(STRUCTURED).removesuffix(SOURCE_ORDERED)
+    return STRATEGIES[category].get(base) or METHODS[category].get(method(base))
+
+
+def title(category: str, name: str) -> str:
+    known = _known(category, name)
+    base = name.removesuffix(STRUCTURED)
+    if known:
+        base = base.removesuffix(SOURCE_ORDERED)
+    text = _core(base)
     nth = _NTH.search(text)
-    shown = " ".join(_words(_NTH.sub("", text)))
+    shown = known[0] if known else " ".join(_words(_NTH.sub("", text)))
     if nth:
         shown += f" 第 {nth[1]} 組"
+    if known and SOURCE_ORDERED in name:
+        shown += "（期序版）"
     return shown + "（結構版）" if name.endswith(STRUCTURED) else shown
+
+
+def about(category: str, name: str) -> str | None:
+    """一句做法說明；名稱表沒有的策略沒有說明。"""
+    known = _known(category, name)
+    if not known:
+        return None
+    text = known[1]
+    if SOURCE_ORDERED in name:
+        text += "期序版：照原始程式判斷期次先後的方式執行。"
+    if name.endswith(STRUCTURED):
+        text += "結構版：沿用原版號碼，改用已知最好的分組方式。"
+    return text
 
 
 def method(name: str) -> str:

@@ -45,6 +45,7 @@ export interface CurvePoint {
 export interface StrategyPage {
   code: string
   title: string
+  about: string | null
   category: string
   groups: number
   windows: {
