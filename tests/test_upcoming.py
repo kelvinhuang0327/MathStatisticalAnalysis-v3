@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from msa import upcoming
+from msa.chance import OUTCOMES
 from msa.groups import pack, pack_outcome
 from msa.periods import BOUNDARIES, closes_at
 from msa.store import State, Store
@@ -27,6 +28,34 @@ def _make_b649(path: Path) -> Store:
     store = Store(path, create=True)
     outcome = pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)
     store.add_periods("B649", [(B649_PERIOD, "2099-01-02", outcome)])
+    return store
+
+
+def _make_levels_store(path: Path) -> Store:
+    store = Store(path, create=True)
+    end = BOUNDARIES["T539"].selection_end
+    periods = tuple(range(end - 749, end + 1))
+    outcome = pack_outcome("T539", [1, 2, 3, 4, 5])
+    store.add_periods("T539", [(period, "2026-01-01", outcome) for period in periods])
+    played = pack("T539", [1, 2, 3, 4, 5])
+
+    def strategy(name: str, groups: int, scored: int, ways: int) -> None:
+        version = _add_strategy(store, "T539", name, groups)
+        joined = (played,) * groups
+        store.add_results(version, [(period, State.COMPLETE, joined) for period in periods])
+        store.add_scores(
+            version,
+            [(period, "T539-1", False, ways) for period in periods[:scored]],
+        )
+
+    # The first code is barred from ranking. Equal expected values must prefer
+    # rankable strategies, then the lowest code (zeta was registered first).
+    strategy("t539_biglotto_elite_7bet", 1, 750, 120_000)
+    strategy("zeta_1bet", 1, 750, 120_000)
+    strategy("alpha_1bet", 1, 750, 120_000)
+    # A larger score total must not win when one selected period is missing.
+    strategy("incomplete_1bet", 1, 749, 500_000)
+    strategy("incomplete_2bet", 2, 749, 500_000)
     return store
 
 
@@ -62,6 +91,33 @@ def test_unfixed_awaited_period_and_expired_state(tmp_path: Path) -> None:
         late = upcoming.plan(store, "B649", now=after)
         assert late.expired is True
         assert late.fixed_at is None
+    finally:
+        store.close()
+
+
+def test_levels_use_only_complete_750_period_strategies_and_rankable_ties_first(
+    tmp_path: Path,
+) -> None:
+    store = _make_levels_store(tmp_path / "store")
+    try:
+        found = upcoming.levels(store, "T539")
+        assert found.periods == 750
+        first, second = found.levels
+        assert (first.groups, first.strategies, first.code, first.title, first.note) == (
+            1,
+            4,
+            "T-0002",
+            "zeta",
+            None,
+        )
+        assert first.expected == pytest.approx(120_000 / OUTCOMES["T539"])
+        assert first.structure_gain == pytest.approx(first.expected - first.baseline)
+        assert (second.groups, second.strategies, second.expected, second.note) == (
+            2,
+            1,
+            None,
+            "沒有完整的策略",
+        )
     finally:
         store.close()
 

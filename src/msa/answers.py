@@ -30,6 +30,23 @@ class Options(BaseModel):
     categories: list[CategoryOption]
 
 
+class GroupLevel(BaseModel):
+    groups: int
+    strategies: int
+    baseline: float
+    expected: float | None
+    structure_gain: float | None
+    code: str | None
+    title: str | None
+    note: str | None = None
+
+
+class LevelsPage(BaseModel):
+    category: str
+    periods: int
+    levels: list[GroupLevel]
+
+
 class Measured(BaseModel):
     """達標率、基準與增益都是 0 到 1 的比例。沒有成績時是空的。"""
 

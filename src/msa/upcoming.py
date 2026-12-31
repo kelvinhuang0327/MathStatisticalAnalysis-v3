@@ -2,12 +2,14 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from fractions import Fraction
 from typing import NamedTuple
 
 from msa.chance import OUTCOMES, exact_ways, random_chance, shape_of
 from msa.groups import unpack
 from msa.naming import title
 from msa.periods import closes_at
+from msa.ranking import Window, baseline_of, periods_of
 from msa.rules import rule_for
 from msa.store import State, Store, decode
 from msa.strategies.lookahead import no_rank_reason
@@ -62,6 +64,23 @@ class SizeCount(NamedTuple):
     strategies: int
 
 
+class GroupLevel(NamedTuple):
+    groups: int
+    strategies: int
+    baseline: float
+    expected: float | None
+    structure_gain: float | None
+    code: str | None
+    title: str | None
+    note: str | None
+
+
+class Levels(NamedTuple):
+    category: str
+    periods: int
+    levels: tuple[GroupLevel, ...]
+
+
 class Plan(NamedTuple):
     category: str
     period: int | None
@@ -75,6 +94,71 @@ class Plan(NamedTuple):
     entries: tuple[Entry, ...]
     legacy: tuple[Entry, ...]
     legacy_note: str | None
+
+
+def levels(store: Store, category: str) -> Levels:
+    """比較每種組數近 750 期完整策略的最高期望達標率。"""
+    chosen = periods_of(store, category, Window.RECENT_750)
+    periods = [period for period, _, _ in chosen]
+    found = store.db.execute(
+        "SELECT s.groups,s.code,s.name,count(c.period),coalesce(sum(c.ways),0) "
+        "FROM strategy s JOIN version v ON v.strategy=s.id AND v.active=1 "
+        "LEFT JOIN score c ON c.version=v.id AND c.period BETWEEN ? AND ? "
+        "WHERE s.category=? GROUP BY s.id,v.id ORDER BY s.groups,s.code",
+        (periods[0], periods[-1], category),
+    ).fetchall()
+
+    rules = tuple(rule for _, rule, _ in chosen)
+    baselines: dict[int, Fraction] = {}
+    candidates: dict[int, list[tuple[Fraction, str, str, str | None]]] = {}
+    counts: dict[int, int] = {}
+    total = len(periods) * OUTCOMES[category]
+    for groups, code, name, scored, ways in found:
+        size = int(groups)
+        counts[size] = counts.get(size, 0) + 1
+        if size not in baselines:
+            baselines[size] = baseline_of(rules, size)
+        if int(scored) != len(periods):
+            continue
+        expected = Fraction(int(ways), total)
+        candidates.setdefault(size, []).append(
+            (expected, str(code), title(str(name)), no_rank_reason(category, str(name)))
+        )
+
+    result = []
+    for size in sorted(counts):
+        baseline = baselines[size]
+        complete = candidates.get(size, [])
+        if complete:
+            expected, code, shown, _ = min(
+                complete, key=lambda row: (-row[0], row[3] is not None, row[1])
+            )
+            result.append(
+                GroupLevel(
+                    size,
+                    counts[size],
+                    float(baseline),
+                    float(expected),
+                    float(expected - baseline),
+                    code,
+                    shown,
+                    None,
+                )
+            )
+        else:
+            result.append(
+                GroupLevel(
+                    size,
+                    counts[size],
+                    float(baseline),
+                    None,
+                    None,
+                    None,
+                    None,
+                    "沒有完整的策略",
+                )
+            )
+    return Levels(category, len(periods), tuple(result))
 
 
 def chances(category: str, period: int, groups: tuple[int, ...]) -> tuple[float, float]:

@@ -102,6 +102,24 @@ beforeEach(() => {
       legacy: [],
     },
     '/api/status': STATUS,
+    '/api/levels?category=B649': {
+      category: 'B649',
+      periods: 750,
+      levels: [
+        { groups: 5, strategies: 10, baseline: 0.145, expected: 0.153, structure_gain: 0.008, code: 'B-0005', title: 'B 五組排法', note: null },
+        { groups: 18, strategies: 4, baseline: 0.38, expected: 0.499, structure_gain: 0.119, code: 'B-0018', title: 'B 十八組排法', note: null },
+        { groups: 19, strategies: 6, baseline: 0.39, expected: 0.501, structure_gain: 0.111, code: 'B-0019', title: 'B 十九組排法', note: null },
+        { groups: 23, strategies: 3, baseline: 0.41, expected: 0.503, structure_gain: 0.093, code: 'B-0023', title: 'B 二十三組排法', note: null },
+      ],
+    },
+    '/api/levels?category=P638': {
+      category: 'P638',
+      periods: 750,
+      levels: [
+        { groups: 5, strategies: 3, baseline: 0.5, expected: 0.543, structure_gain: 0.043, code: 'P-0005', title: 'P 五組排法', note: null },
+        { groups: 9, strategies: 2, baseline: 0.72, expected: 0.8194, structure_gain: 0.0994, code: 'P-0009', title: 'P 九組排法', note: null },
+      ],
+    },
   }
   vi.stubGlobal('fetch', async (path: string) => ({ ok: true, json: async () => answers[path] }))
 })
@@ -189,6 +207,77 @@ test('還沒固定的類別引導到系統狀態頁更新', async () => {
   expect(empty).toContain('還沒有事前固定的組合')
   expect(empty).toContain('系統狀態')
   expect(empty).toContain('更新到最新')
+})
+
+test('組數對照收合時不讀取，展開後顯示期望值、目標組數與目前組數', async () => {
+  const requested: string[] = []
+  vi.stubGlobal('fetch', async (path: string) => {
+    requested.push(path)
+    return { ok: true, json: async () => answers[path] }
+  })
+  await start('#/next')
+  expect(requested).not.toContain('/api/levels?category=B649')
+
+  await app.get('button.toggle').trigger('click')
+  await flushPromises()
+  expect(requested).toContain('/api/levels?category=B649')
+  expect(app.text()).toContain('這是排法的期望值，不是預測；實際結果會上下浮動。')
+  expect(app.text()).toContain('最少 19 組，期望達標率 50.10%')
+  expect(app.text()).toContain('B 十九組排法（B-0019）')
+  expect(app.findAll('tbody tr').find((row) => row.text().includes('5 組'))?.attributes('aria-current')).toBe('true')
+
+  await app.findAll('tbody tr').find((row) => row.text().includes('19 組'))!.trigger('click')
+  await flushPromises()
+  expect(app.findAll('tbody tr').find((row) => row.text().includes('19 組'))?.attributes('aria-current')).toBe('true')
+  expect(requested).toContain('/api/next?category=B649&groups=19')
+})
+
+test('組數對照回報不合法與達不到的目標，不送出查詢', async () => {
+  const requested: string[] = []
+  vi.stubGlobal('fetch', async (path: string) => {
+    requested.push(path)
+    return { ok: true, json: async () => answers[path] }
+  })
+  await start('#/next')
+  await app.get('button.toggle').trigger('click')
+  await flushPromises()
+  const input = app.get('input[name=target-rate]')
+  await input.setValue('abc')
+  expect(app.text()).toContain('請輸入有效的數字。')
+  await input.setValue('0')
+  expect(app.text()).toContain('達標率範圍是 1% 到 99.9%。')
+  await input.setValue('99.9')
+  expect(app.text()).toContain('目前最高是 50.30%（23 組）')
+  expect(requested.filter((path) => path.startsWith('/api/levels?'))).toEqual([
+    '/api/levels?category=B649',
+  ])
+})
+
+test('組數對照切換類別時隱藏舊資料並重新讀取', async () => {
+  await start('#/next')
+  await app.get('button.toggle').trigger('click')
+  await flushPromises()
+
+  let release!: () => void
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const requested: string[] = []
+  vi.stubGlobal('fetch', async (path: string) => {
+    requested.push(path)
+    if (path === '/api/levels?category=P638') await waiting
+    return { ok: true, json: async () => answers[path] }
+  })
+  await app.get('input[name=category][value=P638]').setValue(true)
+  await flushPromises()
+  expect(requested).toContain('/api/levels?category=P638')
+  expect(app.text()).toContain('讀取中…')
+  expect(app.text()).not.toContain('B 二十三組排法')
+
+  release()
+  await flushPromises()
+  expect(app.text()).toContain('P 九組排法（P-0009）')
+  expect(app.text()).not.toContain('B 二十三組排法')
 })
 
 test('系統狀態列出資料、空間與中斷的工作，並提醒資料過舊', async () => {

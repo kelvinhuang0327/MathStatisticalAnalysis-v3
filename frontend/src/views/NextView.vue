@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { useRequest, type NextPage, type Proposed } from '../api'
 import ChoiceRow from '../components/ChoiceRow.vue'
 import GainValue from '../components/GainValue.vue'
+import GroupLevels from '../components/GroupLevels.vue'
 import ProblemNote from '../components/ProblemNote.vue'
 import { moment, percent } from '../format'
 import { useQuery } from '../page'
@@ -30,6 +31,9 @@ const path = computed(() =>
 const { data, problem, loading, load } = useRequest<NextPage>(() => path.value)
 
 const sizes = computed(() => (data.value?.category === category.value ? data.value.sizes : []))
+const chosenGroups = computed(() =>
+  requestedGroups.value ?? (data.value?.category === category.value ? data.value.groups : null),
+)
 const selectedSize = computed(
   () => sizes.value.find((item) => item.groups === data.value?.groups) ?? null,
 )
@@ -102,6 +106,12 @@ async function copy(item: Proposed, key: string) {
       @choose="(id) => set({ groups: String(id) })"
     />
   </div>
+
+  <GroupLevels
+    :category="category"
+    :selected-groups="chosenGroups"
+    @choose="(groups) => set({ category, groups: String(groups) })"
+  />
 
   <ProblemNote v-if="problem" :message="problem" @retry="load" />
   <p v-else-if="!data" class="empty">讀取中…</p>
