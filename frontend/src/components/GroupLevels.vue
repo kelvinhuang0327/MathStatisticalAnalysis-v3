@@ -1,0 +1,262 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+
+import { useRequest, type LevelsPage } from '../api'
+import { percent, points } from '../format'
+
+const props = defineProps<{ category: string; selectedGroups: number | null }>()
+const emit = defineEmits<{ choose: [groups: number] }>()
+
+const open = ref(false)
+const targetText = ref('50')
+const path = computed(() => (open.value ? `/api/levels?category=${props.category}` : null))
+const { data, problem, loading, load } = useRequest<LevelsPage>(() => path.value)
+
+const result = computed(() => (data.value?.category === props.category ? data.value : null))
+const inputError = computed(() => {
+  const value = targetText.value.trim()
+  if (!value) return '請輸入 1 到 99.9 之間的數字。'
+  if (!/^\d+(?:\.\d+)?$/.test(value)) return '請輸入有效的數字。'
+  const number = Number(value)
+  if (number < 1 || number > 99.9) return '達標率範圍是 1% 到 99.9%。'
+  return null
+})
+const target = computed(() => (inputError.value ? null : Number(targetText.value) / 100))
+const targetMessage = computed(() => {
+  if (target.value === null || !result.value) return null
+  const available = result.value.levels.filter((item) => item.expected !== null)
+  const enough = available
+    .filter((item) => item.expected! >= target.value!)
+    .sort((a, b) => a.groups - b.groups)[0]
+  if (enough) return `最少 ${enough.groups} 組，期望達標率 ${percent(enough.expected)}`
+  const highest = available.sort(
+    (a, b) => b.expected! - a.expected! || a.groups - b.groups,
+  )[0]
+  return highest
+    ? `目前最高是 ${percent(highest.expected)}（${highest.groups} 組）`
+    : '目前沒有完整的策略，無法計算最高期望達標率。'
+})
+</script>
+
+<template>
+  <section class="levels">
+    <button
+      class="toggle"
+      type="button"
+      :aria-expanded="open"
+      aria-controls="group-levels-panel"
+      @click="open = !open"
+    >
+      組數對照
+    </button>
+    <div v-if="open" id="group-levels-panel" class="panel">
+      <p class="explanation">
+        這是排法的期望值，不是預測；實際結果會上下浮動。最高值以近 {{ result?.periods ?? 750 }} 期完整的策略計算。
+      </p>
+
+      <label class="target">
+        想要的達標率
+        <span class="input-wrap">
+          <input
+            v-model="targetText"
+            name="target-rate"
+            type="text"
+            inputmode="decimal"
+            autocomplete="off"
+            aria-describedby="target-rate-help"
+            :aria-invalid="inputError !== null"
+          />
+          <span aria-hidden="true">%</span>
+        </span>
+      </label>
+      <p id="target-rate-help" v-if="inputError" class="problem" role="alert">
+        {{ inputError }}
+      </p>
+      <p v-else-if="targetMessage" class="answer" role="status">{{ targetMessage }}</p>
+
+      <p v-if="loading && !result" class="soft" role="status">讀取中…</p>
+      <p v-else-if="problem" class="problem" role="alert">
+        {{ problem }}
+        <button type="button" class="retry" @click="load">重新讀取</button>
+      </p>
+      <div
+        v-else-if="result"
+        class="table-wrap"
+        role="region"
+        aria-label="組數對照表"
+        tabindex="0"
+      >
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">組數</th>
+              <th scope="col">隨機基準</th>
+              <th scope="col">最高期望達標率</th>
+              <th scope="col">結構增益</th>
+              <th scope="col">策略</th>
+              <th scope="col">策略數</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="item in result.levels"
+              :key="item.groups"
+              :class="{ selected: item.groups === selectedGroups }"
+              :aria-current="item.groups === selectedGroups ? 'true' : undefined"
+              @click="emit('choose', item.groups)"
+            >
+              <th scope="row">
+                <button
+                  class="group-button"
+                  type="button"
+                  :aria-label="`${item.groups} 組${item.groups === selectedGroups ? '，目前選擇' : ''}`"
+                  @click.stop="emit('choose', item.groups)"
+                >
+                  {{ item.groups }} 組<small v-if="item.groups === selectedGroups">目前選擇</small>
+                </button>
+              </th>
+              <td>{{ percent(item.baseline) }}</td>
+              <td>{{ percent(item.expected) }}</td>
+              <td>{{ points(item.structure_gain) }} 個百分點</td>
+              <td>
+                <template v-if="item.code && item.title">{{ item.title }}（{{ item.code }}）</template>
+                <span v-else>{{ item.note }}</span>
+              </td>
+              <td>{{ item.strategies }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.levels {
+  margin: 12px 0 16px;
+  min-width: 0;
+}
+
+.toggle,
+.retry {
+  color: var(--accent);
+}
+
+.toggle {
+  min-height: 36px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.toggle::before {
+  content: '＋';
+  display: inline-block;
+  width: 1.5em;
+}
+
+.toggle[aria-expanded='true']::before {
+  content: '−';
+}
+
+.panel {
+  min-width: 0;
+}
+
+.explanation,
+.answer {
+  margin: 8px 0;
+}
+
+.target {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+input {
+  box-sizing: border-box;
+  width: 78px;
+  min-height: 36px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+.table-wrap {
+  max-width: 100%;
+  margin-top: 12px;
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  min-width: 680px;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+th,
+td {
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+th {
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+tr.selected > * {
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+}
+
+.group-button {
+  min-height: 32px;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.group-button small {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 11px;
+}
+
+.soft {
+  color: var(--ink-soft);
+}
+
+.problem {
+  color: var(--below);
+}
+
+.retry {
+  margin-left: 8px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+</style>

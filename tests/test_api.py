@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import reference
+from msa import upcoming
 from msa.api import create_app
 from msa.chance import random_chance
 from msa.details import CURVE_SKIPS, curve, find
@@ -89,6 +90,44 @@ def test_ranking_page_is_the_ranking_function(client: TestClient, database: Path
     late = body["rows"][-1]
     assert (late["title"], late["rank"], late["rate"]) == ("late", None, None)
     assert late["reason"] == "期數不足 290 / 300（暖機 10 期）"
+
+
+def test_levels_endpoint_serializes_the_guide_and_rejects_unknown_category(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guide = upcoming.Levels(
+        "T539",
+        750,
+        (upcoming.GroupLevel(5, 2, 0.4, 0.6, 0.2, "T-0001", "alpha", None),),
+    )
+    monkeypatch.setattr(upcoming, "levels", lambda _store, _category: guide)
+
+    response = client.get("/api/levels?category=T539")
+    assert response.status_code == 200
+    assert response.json() == {
+        "category": "T539",
+        "periods": 750,
+        "levels": [
+            {
+                "groups": 5,
+                "strategies": 2,
+                "baseline": 0.4,
+                "expected": 0.6,
+                "structure_gain": 0.2,
+                "code": "T-0001",
+                "title": "alpha",
+                "note": None,
+            }
+        ],
+    }
+    missing = client.get("/api/levels?category=unknown")
+    assert (missing.status_code, missing.json()["detail"]) == (404, "沒有這個類別")
+
+
+def test_levels_endpoint_requires_750_selection_periods(client: TestClient) -> None:
+    response = client.get("/api/levels?category=T539")
+    assert response.status_code == 409
+    assert "不足以計算" in response.json()["detail"]
 
 
 def test_strategies_without_a_rank_say_why_everywhere(tmp_path: Path) -> None:

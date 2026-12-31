@@ -82,6 +82,23 @@ export interface GroupCount {
   strategies: number
 }
 
+export interface GroupLevel {
+  groups: number
+  strategies: number
+  baseline: number
+  expected: number | null
+  structure_gain: number | null
+  code: string | null
+  title: string | null
+  note: string | null
+}
+
+export interface LevelsPage {
+  category: string
+  periods: number
+  levels: GroupLevel[]
+}
+
 export interface ProposedStrategy {
   code: string
   title: string

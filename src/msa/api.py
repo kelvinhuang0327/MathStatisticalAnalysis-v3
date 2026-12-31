@@ -22,9 +22,11 @@ from msa.answers import (
     ConflictStatus,
     CurvePoint,
     GroupCount,
+    GroupLevel,
     GroupsOption,
     Health,
     IntakeStatus,
+    LevelsPage,
     Measured,
     NextPage,
     Options,
@@ -273,6 +275,33 @@ def create_app(
             margin=found.margin,
             fingerprint=found.fingerprint,
             rows=[_measured(row) for row in found.rows],
+        )
+
+    @app.get("/api/levels")
+    def group_levels(category: str) -> LevelsPage:
+        if category not in CATEGORIES:
+            raise HTTPException(404, "沒有這個類別")
+        with reading() as store:
+            try:
+                found = upcoming.levels(store, category)
+            except RankingError as error:
+                raise HTTPException(409, str(error)) from error
+        return LevelsPage(
+            category=found.category,
+            periods=found.periods,
+            levels=[
+                GroupLevel(
+                    groups=item.groups,
+                    strategies=item.strategies,
+                    baseline=item.baseline,
+                    expected=item.expected,
+                    structure_gain=item.structure_gain,
+                    code=item.code,
+                    title=item.title,
+                    note=item.note,
+                )
+                for item in found.levels
+            ],
         )
 
     @app.get("/api/strategies/{code}")
