@@ -93,12 +93,16 @@ def convert(source: Path) -> int:
 
 def update() -> int:
     """取得新的期次，再補算。適合排程執行：有需要選擇的內容時，結束代碼不是 0。"""
+    signal.signal(signal.SIGINT, _stop_once)
     try:
         prepare()
         found = Intake().update()
     except (PlaceError, IntakeError, StoreError) as error:
         print(error, file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("期次更新已停止。重新執行同一個指令會接續。", file=sys.stderr)
+        return 130
     print("新增期次：" + "、".join(f"{c} {n} 期" for c, n in found.added.items()))
     for problem in found.problems:
         print(problem, file=sys.stderr)
@@ -121,6 +125,12 @@ def make_backup() -> int:
     except (PlaceError, BackupError, StoreError) as error:
         print(f"備份失敗：{error}", file=sys.stderr)
         return 1
+    except OSError as error:
+        message = places.explain_os_error(error, "建立備份")
+        if message is None:
+            raise
+        print(f"備份失敗：{message}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("備份已停止。前一份備份不受影響。", file=sys.stderr)
         return 130
@@ -139,14 +149,22 @@ def make_backup() -> int:
 
 def restore_database() -> int:
     signal.signal(signal.SIGINT, _stop_once)
+    existed = places.DATABASE.exists()
     try:
         result = restore()
     except (PlaceError, BackupError, StoreError) as error:
         print(error, file=sys.stderr)
         return 1
     except KeyboardInterrupt:
+        # 資料庫是核對完才一次放上去的，檔案在就是完整的。
+        if not existed and places.DATABASE.exists():
+            print("收到中斷訊號時，正式資料庫已經核對並放好，不必重新還原。")
+            return 0
         print("還原已停止。", file=sys.stderr)
         return 130
+    if result.existed:
+        print("正式資料庫和備份內容相同，還原已經完成，不必重新還原。")
+        return 0
     print(format_restore(result))
     return 0
 
@@ -219,6 +237,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--restore", action="store_true", help="從最新的備份還原正式資料庫；已有正式資料庫時拒絕"
     )
     args = parser.parse_args(argv)
+    try:
+        return _dispatch(args)
+    except OSError as error:
+        message = places.explain_os_error(error, "完成這個動作")
+        if message is None:
+            raise
+        print(message, file=sys.stderr)
+        return 1
+
+
+def _dispatch(args: argparse.Namespace) -> int:
     if args.convert:
         return convert(args.convert)
     if args.restore:

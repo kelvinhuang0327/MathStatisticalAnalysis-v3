@@ -304,7 +304,7 @@ def create_app(
     log: Path | None = None,
 ) -> FastAPI:
     working = runner or Runner()
-    incoming = intake or Intake()
+    incoming = intake if intake is not None else Intake(database=database)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -494,6 +494,13 @@ def create_app(
             legacy_note=found.legacy_note,
         )
 
+    def _current_intake() -> IntakeStatus | None:
+        latest, pending = incoming.latest, incoming.pending()
+        if latest is None and not pending:
+            return None
+        base = latest or Updated({}, (), {}, ())
+        return _intake_status(base._replace(conflicts=pending))
+
     @app.get("/api/status")
     def status() -> SystemStatus:
         with reading() as store:
@@ -518,7 +525,7 @@ def create_app(
                 for purpose, running in work_states().items()
             ],
             backfill=_backfill_status(working),
-            intake=_intake_status(incoming.latest) if incoming.latest else None,
+            intake=_current_intake(),
         )
 
     @app.post("/api/backfill", status_code=202)

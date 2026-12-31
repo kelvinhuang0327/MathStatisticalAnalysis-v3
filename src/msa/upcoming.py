@@ -257,7 +257,7 @@ def plan(
     counts = store.db.execute(
         "SELECT s.groups, a.state, count(*), max(a.made) "
         "FROM ahead a JOIN version v ON v.id=a.version JOIN strategy s ON s.id=v.strategy "
-        "WHERE s.category=? AND v.active=1 AND a.period=? AND a.basis=? "
+        "WHERE s.category=? AND v.active=1 AND a.period=? AND a.basis=? AND a.verified=1 "
         "GROUP BY 1, 2 ORDER BY 1, 2",
         (category, awaited.period, awaited.basis),
     ).fetchall()
@@ -300,7 +300,7 @@ def plan(
         rows = store.db.execute(
             "SELECT s.code, s.name, a.groups "
             "FROM ahead a JOIN version v ON v.id=a.version JOIN strategy s ON s.id=v.strategy "
-            "WHERE s.category=? AND v.active=1 AND a.period=? AND a.basis=? "
+            "WHERE s.category=? AND v.active=1 AND a.period=? AND a.basis=? AND a.verified=1 "
             "AND a.state=? AND s.groups=?",
             (category, awaited.period, awaited.basis, State.COMPLETE, selected),
         ).fetchall()

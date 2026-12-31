@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -477,7 +477,8 @@ def test_an_older_database_gets_the_new_table_once(
     run()
     before = contents()
     store = Store(places.DATABASE)
-    store.db.execute("DROP TABLE ahead")
+    for table in ("ahead", "clock_guard", "pending_conflict"):
+        store.db.execute(f"DROP TABLE {table}")
     store.close()
     with pytest.raises(StoreError, match="結構和目前的程式不同"):
         Store(places.DATABASE)
@@ -486,3 +487,21 @@ def test_an_older_database_gets_the_new_table_once(
     assert contents() == before
     assert main(["run", "--backfill"]) == 0
     assert "已補上" not in capsys.readouterr().out
+
+
+def test_setting_the_clock_back_after_the_cutoff_fixes_nothing(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_period(-2)  # 下一期的截止時間已經過了
+    run()
+    assert fixed() == []
+
+    class Earlier(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:
+            return datetime.now(UTC) - timedelta(days=3)
+
+    monkeypatch.setattr("msa.store.datetime", Earlier)
+    finished = run()[-1]
+    assert any("電腦時間早於資料庫已記錄的時間" in text for text in finished.problems)
+    assert fixed() == []

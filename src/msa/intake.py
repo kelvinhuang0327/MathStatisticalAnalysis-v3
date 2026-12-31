@@ -11,7 +11,9 @@ import re
 import ssl
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import closing
 from datetime import date
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.error import URLError
@@ -126,7 +128,7 @@ def official(
         url = f"{_API}/{endpoint}?pageNum={page}&pageSize={_PAGE_SIZE}&{months}"
         try:
             body = download(url)
-        except OSError as error:
+        except (OSError, HTTPException) as error:
             reason = error.reason if isinstance(error, URLError) else error
             if isinstance(reason, ssl.SSLCertVerificationError):
                 raise IntakeError(
@@ -299,22 +301,47 @@ class Updated(NamedTuple):
     problems: tuple[str, ...]
 
 
+def _remembered(text: str) -> Conflict:
+    category, period, stored, options, fixed = json.loads(text)
+    content = (stored[0], stored[1]) if stored else None
+    return Conflict(category, period, content, tuple(Found(*item) for item in options), fixed)
+
+
 class Intake:
     """記住這次找到的期次與使用者的選擇，直到服務結束。寫入時和補算共用同一把鎖。"""
 
-    def __init__(self, download: Callable[[str], bytes] = _download) -> None:
+    def __init__(
+        self, download: Callable[[str], bytes] = _download, *, database: Path | None = None
+    ) -> None:
         self._download = download
+        self._database = database
         self._found: list[Found] = []
         self._chosen: dict[tuple[str, int], tuple[str, int]] = {}
         self.latest: Updated | None = None
+
+    @property
+    def database(self) -> Path:
+        return places.DATABASE if self._database is None else self._database
+
+    def pending(self) -> tuple[Conflict, ...]:
+        """資料庫裡記著、還沒有選定的內容。另一個程序發現的也看得到。"""
+        with closing(Store(self.database, read_only=True)) as store:
+            return tuple(map(_remembered, store.conflicts()))
+
+    def _recall(self, store: Store) -> None:
+        for text in store.conflicts():
+            self._found += [i for i in _remembered(text).options if i not in self._found]
 
     def update(self) -> Updated:
         """官方網站加上上傳資料夾。其中一個讀不到時，另一個照常。"""
         found: list[Found] = [item for item in self._found if item.source == MANUAL]
         problems: list[str] = []
         with places.working("backfill"):
-            store = Store(places.DATABASE)
+            store = Store(self.database)
             try:
+                self._found = found
+                self._recall(store)
+                found = list(self._found)
                 for category in CATEGORIES:
                     try:
                         last, _ = last_period(store, category)
@@ -334,8 +361,9 @@ class Intake:
     def enter(self, item: Found) -> Updated:
         """手動加入一期。"""
         with places.working("backfill"):
-            store = Store(places.DATABASE)
+            store = Store(self.database)
             try:
+                self._recall(store)
                 replaced = (item.category, item.period, MANUAL)
                 self._found = [
                     each for each in self._found
@@ -348,8 +376,9 @@ class Intake:
     def choose(self, category: str, period: int, content: tuple[str, int]) -> Updated:
         """同一期有不同的內容時，使用者選定其中一個。"""
         with places.working("backfill"):
-            store = Store(places.DATABASE)
+            store = Store(self.database)
             try:
+                self._recall(store)
                 known = compare(store, category, self._found, self._chosen).conflicts
                 conflict = next((c for c in known if c.period == period), None)
                 if conflict is None or content not in {
@@ -386,5 +415,8 @@ class Intake:
             conflicts += compared.conflicts
             if compared.gap is not None:
                 gaps[category] = compared.gap
+        kept = [(c.category, c.period, json.dumps(c, ensure_ascii=False)) for c in conflicts]
+        if sorted(text for *_, text in kept) != sorted(store.conflicts()):
+            store.keep_conflicts(kept)
         self.latest = Updated(added, tuple(conflicts), gaps, tuple(problems))
         return self.latest

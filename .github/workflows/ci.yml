@@ -13,7 +13,94 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  quality:
+    name: Quality and public-content checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --frozen
+      - name: 提交沒有帶出信箱、資料檔、本機路徑或金鑰
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: uv run --frozen python tests/public_safety.py "$BASE" "$HEAD"
+      - run: uv run --frozen ruff check
+      - run: uv run --frozen ruff format --check
+
+  backend:
+    name: Backend tests (${{ matrix.shard }}/4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --frozen
+      - name: Run assigned pytest cases
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          collected=$(uv run --frozen pytest --collect-only -q)
+          test_ids=()
+          while IFS= read -r line; do
+            case "$line" in
+              tests/*) test_ids+=("$line") ;;
+            esac
+          done <<< "$collected"
+          if ((${#test_ids[@]} == 0)); then
+            echo "::error::No pytest cases were collected"
+            exit 1
+          fi
+          shard_ids=()
+          for ((i = 0; i < ${#test_ids[@]}; i++)); do
+            if ((i % 4 == SHARD - 1)); then
+              shard_ids+=("${test_ids[$i]}")
+            fi
+          done
+          if ((${#shard_ids[@]} == 0)); then
+            echo "::error::No pytest cases were assigned to shard $SHARD"
+            exit 1
+          fi
+          printf 'Shard %s/4: running %s of %s collected cases\n' \
+            "$SHARD" "${#shard_ids[@]}" "${#test_ids[@]}"
+          uv run --frozen pytest "${shard_ids[@]}"
+
+  frontend:
+    name: Frontend checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20.19.5
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: frontend
+      - run: npm run typecheck
+        working-directory: frontend
+      - run: npm test
+        working-directory: frontend
+
+  startup:
+    name: 一個指令能啟動
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -28,21 +115,6 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: uv sync --frozen
-      - name: 提交沒有帶出信箱、資料檔、本機路徑或金鑰
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: uv run --frozen python tests/public_safety.py "$BASE" "$HEAD"
-      - run: uv run --frozen ruff check
-      - run: uv run --frozen ruff format --check
-      - run: uv run --frozen pytest
-      - run: npm ci --no-audit --no-fund
-        working-directory: frontend
-      - run: npm run typecheck
-        working-directory: frontend
-      - run: npm test
-        working-directory: frontend
       - name: 一個指令能啟動
         run: |
           ./msa run --no-browser &
@@ -54,3 +126,32 @@ jobs:
             sleep 1
           done
           exit 1
+
+  test:
+    name: test
+    if: always()
+    needs: [quality, backend, frontend, startup]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every check group to succeed
+        env:
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          BACKEND_RESULT: ${{ needs.backend.result }}
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+          STARTUP_RESULT: ${{ needs.startup.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for pair in \
+            "quality=$QUALITY_RESULT" \
+            "backend=$BACKEND_RESULT" \
+            "frontend=$FRONTEND_RESULT" \
+            "startup=$STARTUP_RESULT"; do
+            result="${pair#*=}"
+            if [[ "$result" != success ]]; then
+              echo "::error::${pair%%=*} concluded $result"
+              failed=1
+            fi
+          done
+          exit "$failed"

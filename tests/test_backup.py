@@ -342,6 +342,7 @@ def test_concurrent_backup_and_restore_are_refused(home: Path) -> None:
 
 def test_restore_refuses_existing_database(home: Path) -> None:
     backup()
+    places.DATABASE.write_bytes(places.DATABASE.read_bytes() + b"changed-after-backup")
     before = places.DATABASE.read_bytes()
     with pytest.raises(PlaceError, match="不會覆蓋"):
         restore()
@@ -806,3 +807,112 @@ def test_real_rclone_finds_damage_in_an_encrypted_destination(
     capsys.readouterr()
     assert make_backup() == 1
     assert "內容已損壞，或加密密碼不對" in capsys.readouterr().err
+
+
+def test_clock_rollback_and_crash_still_selects_newest_backup(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = backup(now=lambda: datetime(2026, 12, 31, 14, 0, 0, tzinfo=UTC)).path
+    store = Store(places.DATABASE)
+    store.add_strategy("T539", "after-old-backup", 1)
+    store.close()
+    # 放好新備份之後、刪掉舊的之前就中止，而且這時電腦時間比上次早。
+    monkeypatch.setattr(Path, "unlink", lambda self, missing_ok=False: None)
+    new = backup(now=lambda: datetime(2026, 12, 30, 15, 0, 0, tzinfo=UTC)).path
+    assert old.is_file() and new.name == "msa-20261231-220001.db.gz"
+    assert latest_backup() == new
+
+
+def test_restore_interrupt_after_publish_reports_completed(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from msa.cli import restore_database
+
+    backup()
+    expected = _snapshot(places.DATABASE)
+    places.DATABASE.unlink()
+    original_publish = places.publish
+
+    def interrupt_after_publish(finished: Path, destination: Path | None = None) -> None:
+        original_publish(finished, destination)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(places, "publish", interrupt_after_publish)
+    assert restore_database() == 0
+    shown = capsys.readouterr()
+    assert "不必重新還原" in shown.out
+    assert "還原已停止" not in shown.err
+    assert _snapshot(places.DATABASE) == expected
+    # 再執行一次：內容和備份相同就回報已完成。
+    monkeypatch.setattr(places, "publish", original_publish)
+    assert restore_database() == 0
+    assert "還原已經完成" in capsys.readouterr().out
+
+
+def test_disk_full_during_backup_and_restore_give_plain_message(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import errno
+    import gzip
+
+    from msa.cli import main
+
+    created = backup()
+    previous = created.path.read_bytes()
+    store = Store(places.DATABASE)
+    store.add_strategy("T539", "synthetic-new", 1)
+    store.close()
+
+    def full(*args: object, **kwargs: object) -> int:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(gzip.GzipFile, "write", full)
+    assert make_backup() == 1
+    err = capsys.readouterr().err
+    assert "磁碟空間不足" in err and "請騰出空間" in err
+    assert "Traceback" not in err
+    assert created.path.read_bytes() == previous
+
+    places.DATABASE.unlink()
+    monkeypatch.setattr(gzip.GzipFile, "read", full)
+    assert main(["run", "--restore"]) == 1
+    err = capsys.readouterr().err
+    assert "磁碟空間不足" in err and "請騰出空間" in err
+    assert "損壞" not in err
+    assert not places.DATABASE.exists()
+    assert created.path.read_bytes() == previous
+
+
+def test_permission_denied_during_backup_gives_plain_message(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    created = backup()
+    previous = created.path.read_bytes()
+    store = Store(places.DATABASE)
+    store.add_strategy("T539", "synthetic-perm", 1)
+    store.close()
+    original_mkdir = Path.mkdir
+
+    def deny(self: Path, *args: object, **kwargs: object) -> None:
+        if self == places.MAIN / "work" / "backup":
+            raise PermissionError(13, "Permission denied", str(self))
+        original_mkdir(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "mkdir", deny)
+    assert main(["run", "--update"]) == 1
+    err = capsys.readouterr().err
+    assert "沒有權限" in err and "權限" in err
+    assert "Traceback" not in err
+    assert created.path.read_bytes() == previous
+
+
+def test_a_backup_from_before_the_new_tables_still_restores(home: Path) -> None:
+    with closing(sqlite3.connect(places.DATABASE)) as db:
+        for table in ("ahead", "clock_guard", "pending_conflict"):
+            db.execute(f"DROP TABLE {table}")
+        db.commit()
+    before = _snapshot(places.DATABASE)
+    backup()
+    places.DATABASE.unlink()
+    restore()
+    assert _snapshot(places.DATABASE) == before
