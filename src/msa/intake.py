@@ -5,13 +5,16 @@
 """
 
 import csv
+import errno
 import io
 import json
 import re
 import ssl
 import zipfile
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from contextlib import closing
 from datetime import date
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.error import URLError
@@ -20,7 +23,7 @@ from urllib.request import Request, urlopen
 from msa import CATEGORIES, places
 from msa.groups import SHAPES, pack_outcome
 from msa.periods import Phase
-from msa.store import Store
+from msa.store import PendingConflict, PendingOption, Store
 
 OFFICIAL = "官方網站"
 MANUAL = "手動輸入"
@@ -36,6 +39,12 @@ _MAX_PAGES = 50
 _MAX_BYTES = 8_000_000
 _TIMEOUT = 15
 
+# 上傳資料夾安全上限（遠高於數十年的正常使用量）。
+MAX_UPLOAD_BYTES = 100_000_000
+MAX_UPLOAD_FILES = 100
+MAX_ZIP_FILES = 200
+MAX_UPLOAD_ROWS = 200_000
+
 # 官方下載檔裡的名稱。只用來認檔案，畫面不顯示。
 _NAMES = {"大樂透": "B649", "威力彩": "P638", "今彩539": "T539"} | {c: c for c in CATEGORIES}
 _CATEGORY_HEADERS = ("遊戲名稱", "活動名稱", "類別")
@@ -50,6 +59,30 @@ LONGEST_BREAK = 7
 
 class IntakeError(Exception):
     """期次資料拿不到或看不懂，訊息直接顯示給使用者。"""
+
+
+class UploadLimitError(IntakeError):
+    """上傳資料夾超過安全上限，什麼都不寫入。"""
+
+
+def _format_bytes(size: int) -> str:
+    if size >= 1_000_000:
+        return f"{size // 1_000_000} MB"
+    return f"{size:,} bytes"
+
+
+def _explain_os_error(error: OSError, action: str) -> IntakeError | None:
+    if error.errno in (errno.ENOSPC, errno.EDQUOT):
+        return IntakeError(f"磁碟空間不足，無法{action}。原有資料已保留，請騰出空間後再試一次。")
+    if isinstance(error, PermissionError) or error.errno in (
+        errno.EACCES,
+        errno.EPERM,
+        errno.EROFS,
+    ):
+        return IntakeError(
+            f"沒有權限，無法{action}。原有資料已保留，請確認資料夾與檔案權限後再試一次。"
+        )
+    return None
 
 
 class Found(NamedTuple):
@@ -126,7 +159,7 @@ def official(
         url = f"{_API}/{endpoint}?pageNum={page}&pageSize={_PAGE_SIZE}&{months}"
         try:
             body = download(url)
-        except OSError as error:
+        except (OSError, HTTPException) as error:
             reason = error.reason if isinstance(error, URLError) else error
             if isinstance(reason, ssl.SSLCertVerificationError):
                 raise IntakeError(
@@ -162,35 +195,101 @@ def _official_rows(category: str, key: str, body: bytes) -> list[Found]:
 
 def folder(path: Path) -> list[Found]:
     """上傳資料夾裡的全部檔案：官方下載的 CSV，或裝著 CSV 的 ZIP。其他類別的檔案略過。"""
-    found: list[Found] = []
-    for file in sorted(path.glob("*")) if path.is_dir() else ():
-        if file.name.startswith("."):
-            continue
-        for name, content in _tables(file):
-            found += _table_rows(name, content)
-    return found
+    try:
+        if not path.is_dir():
+            return []
+        files = [file for file in sorted(path.glob("*")) if not file.name.startswith(".")]
+        if len(files) > MAX_UPLOAD_FILES:
+            raise UploadLimitError(
+                f"上傳資料夾的檔案數超過上限（最多 {MAX_UPLOAD_FILES} 個），沒有寫入任何期次"
+            )
+        raw_total = 0
+        for file in files:
+            if file.is_file():
+                raw_total += file.stat().st_size
+                if raw_total > MAX_UPLOAD_BYTES:
+                    raise UploadLimitError(
+                        f"上傳資料夾的總大小超過上限（最多 {_format_bytes(MAX_UPLOAD_BYTES)}），"
+                        "沒有寫入任何期次"
+                    )
+        found: list[Found] = []
+        remaining_bytes = MAX_UPLOAD_BYTES
+        remaining_rows = MAX_UPLOAD_ROWS
+        for file in files:
+            tables, remaining_bytes = _read_tables(file, remaining_bytes)
+            for name, content in tables:
+                rows, seen = _table_rows(name, content, remaining_rows)
+                remaining_rows -= seen
+                found += rows
+        return found
+    except OSError as error:
+        raise _explain_os_error(error, "讀取上傳資料夾") or IntakeError(
+            f"無法讀取上傳資料夾：{error}"
+        ) from error
 
 
-def _tables(file: Path) -> Iterator[tuple[str, bytes]]:
-    if file.stat().st_size > _MAX_BYTES:
+def _read_tables(file: Path, remaining_bytes: int) -> tuple[list[tuple[str, bytes]], int]:
+    size = file.stat().st_size
+    if size > MAX_UPLOAD_BYTES:
+        raise UploadLimitError(
+            f"上傳資料夾的總大小超過上限（最多 {_format_bytes(MAX_UPLOAD_BYTES)}），"
+            "沒有寫入任何期次"
+        )
+    if size > _MAX_BYTES:
         raise IntakeError(f"{file.name}：檔案太大")
+    tables: list[tuple[str, bytes]] = []
     if file.suffix.lower() == ".csv":
-        yield file.name, file.read_bytes()
+        data = file.read_bytes()
+        if len(data) > remaining_bytes:
+            raise UploadLimitError(
+                f"上傳資料夾的總大小超過上限（最多 {_format_bytes(MAX_UPLOAD_BYTES)}），"
+                "沒有寫入任何期次"
+            )
+        remaining_bytes -= len(data)
+        tables.append((file.name, data))
     elif file.suffix.lower() == ".zip":
         try:
             with zipfile.ZipFile(file) as archive:
-                members = [m for m in archive.infolist() if m.filename.lower().endswith(".csv")]
-                if sum(member.file_size for member in members) > _MAX_BYTES * 5:
+                infos = archive.infolist()
+                if len(infos) > MAX_ZIP_FILES:
+                    raise UploadLimitError(
+                        f"{file.name}：壓縮檔內的檔案數超過上限（最多 {MAX_ZIP_FILES} 個），"
+                        "沒有寫入任何期次"
+                    )
+                members = [m for m in infos if m.filename.lower().endswith(".csv")]
+                declared = sum(member.file_size for member in members)
+                if declared > remaining_bytes:
+                    raise UploadLimitError(
+                        f"上傳資料夾的總大小超過上限（最多 {_format_bytes(MAX_UPLOAD_BYTES)}），"
+                        "沒有寫入任何期次"
+                    )
+                if declared > _MAX_BYTES * 5:
                     raise IntakeError(f"{file.name}：解開後太大")
+                zip_bytes = 0
                 for member in members:
-                    yield f"{file.name}／{member.filename}", archive.read(member)
+                    limit = min(remaining_bytes, _MAX_BYTES * 5 - zip_bytes)
+                    with archive.open(member) as stream:
+                        data = stream.read(limit + 1)
+                    if len(data) > remaining_bytes:
+                        limit_label = _format_bytes(MAX_UPLOAD_BYTES)
+                        raise UploadLimitError(
+                            f"上傳資料夾的總大小超過上限（最多 {limit_label}），沒有寫入任何期次"
+                        )
+                    if zip_bytes + len(data) > _MAX_BYTES * 5:
+                        raise IntakeError(f"{file.name}：解開後太大")
+                    zip_bytes += len(data)
+                    remaining_bytes -= len(data)
+                    tables.append((f"{file.name}／{member.filename}", data))
         except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as error:
             raise IntakeError(f"{file.name}：無法解開") from error
     else:
         raise IntakeError(f"{file.name}：只能讀 CSV，或裝著 CSV 的 ZIP")
+    return tables, remaining_bytes
 
 
-def _table_rows(name: str, content: bytes) -> list[Found]:
+def _table_rows(
+    name: str, content: bytes, remaining_rows: int = MAX_UPLOAD_ROWS
+) -> tuple[list[Found], int]:
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -199,7 +298,13 @@ def _table_rows(name: str, content: bytes) -> list[Found]:
         except UnicodeDecodeError as error:
             raise IntakeError(f"{name}：看不懂文字編碼") from error
     found = []
+    rows_seen = 0
     for line, row in enumerate(csv.DictReader(io.StringIO(text)), 2):
+        rows_seen += 1
+        if rows_seen > remaining_rows:
+            raise UploadLimitError(
+                f"上傳資料夾的總筆數超過上限（最多 {MAX_UPLOAD_ROWS:,} 筆），沒有寫入任何期次"
+            )
         cells = {str(k).strip(): (v or "").strip() for k, v in row.items() if isinstance(v, str)}
         category = _NAMES.get(_first(cells, _CATEGORY_HEADERS))
         if category is None:
@@ -219,7 +324,7 @@ def _table_rows(name: str, content: bytes) -> list[Found]:
                 f"{name}",
             )
         )  # fmt: skip
-    return found
+    return found, rows_seen
 
 
 def _first(cells: dict[str, str], headers: Iterable[str]) -> str:
@@ -302,89 +407,202 @@ class Updated(NamedTuple):
 class Intake:
     """記住這次找到的期次與使用者的選擇，直到服務結束。寫入時和補算共用同一把鎖。"""
 
-    def __init__(self, download: Callable[[str], bytes] = _download) -> None:
+    def __init__(
+        self, download: Callable[[str], bytes] = _download, *, database: Path | None = None
+    ) -> None:
         self._download = download
+        self.database = places.DATABASE if database is None else database
         self._found: list[Found] = []
         self._chosen: dict[tuple[str, int], tuple[str, int]] = {}
         self.latest: Updated | None = None
+
+    @staticmethod
+    def _as_conflict(pending: PendingConflict) -> Conflict:
+        return Conflict(
+            pending.category,
+            pending.period,
+            pending.stored,
+            tuple(
+                Found(
+                    pending.category,
+                    pending.period,
+                    option.date,
+                    option.outcome,
+                    option.source,
+                )
+                for option in pending.options
+            ),
+            pending.fixed,
+        )
+
+    @staticmethod
+    def _as_pending(conflict: Conflict) -> PendingConflict:
+        return PendingConflict(
+            conflict.category,
+            conflict.period,
+            conflict.stored,
+            tuple(PendingOption(item.date, item.outcome, item.source) for item in conflict.options),
+            conflict.fixed,
+        )
+
+    def pending_conflicts(self) -> tuple[Conflict, ...]:
+        """讀取跨程序保存、尚未由使用者處理的期次衝突。"""
+        with closing(Store(self.database, read_only=True)) as store:
+            return tuple(self._as_conflict(item) for item in store.pending_conflicts())
 
     def update(self) -> Updated:
         """官方網站加上上傳資料夾。其中一個讀不到時，另一個照常。"""
         found: list[Found] = [item for item in self._found if item.source == MANUAL]
         problems: list[str] = []
-        with places.working("backfill"):
-            store = Store(places.DATABASE)
-            try:
-                for category in CATEGORIES:
-                    try:
-                        last, _ = last_period(store, category)
-                        found += official(category, last, self._download)
-                    except IntakeError as error:
-                        if str(error) not in problems:
-                            problems.append(str(error))
+        try:
+            with places.working("backfill"):
+                store = Store(self.database)
                 try:
-                    found += folder(places.UPLOAD)
-                except IntakeError as error:
-                    problems.append(str(error))
-                self._found = found
-                return self._apply(store, problems)
-            finally:
-                store.close()
+                    for category in CATEGORIES:
+                        try:
+                            last, _ = last_period(store, category)
+                            found += official(category, last, self._download)
+                        except IntakeError as error:
+                            if str(error) not in problems:
+                                problems.append(str(error))
+                    try:
+                        found += folder(places.UPLOAD)
+                    except UploadLimitError:
+                        raise
+                    except IntakeError as error:
+                        problems.append(str(error))
+                    self._found = found
+                    return self._apply(store, problems)
+                finally:
+                    store.close()
+        except OSError as error:
+            raise _explain_os_error(error, "更新期次") or IntakeError(
+                f"更新期次時發生錯誤：{error}"
+            ) from error
 
     def enter(self, item: Found) -> Updated:
         """手動加入一期。"""
-        with places.working("backfill"):
-            store = Store(places.DATABASE)
-            try:
-                replaced = (item.category, item.period, MANUAL)
-                self._found = [
-                    each for each in self._found
-                    if (each.category, each.period, each.source) != replaced
-                ] + [item]  # fmt: skip
-                return self._apply(store, [])
-            finally:
-                store.close()
+        try:
+            with places.working("backfill"):
+                store = Store(self.database)
+                try:
+                    replaced = (item.category, item.period, MANUAL)
+                    self._found = [
+                        each for each in self._found
+                        if (each.category, each.period, each.source) != replaced
+                    ] + [item]  # fmt: skip
+                    return self._apply(store, [])
+                finally:
+                    store.close()
+        except OSError as error:
+            raise _explain_os_error(error, "新增期次") or IntakeError(
+                f"新增期次時發生錯誤：{error}"
+            ) from error
 
     def choose(self, category: str, period: int, content: tuple[str, int]) -> Updated:
         """同一期有不同的內容時，使用者選定其中一個。"""
-        with places.working("backfill"):
-            store = Store(places.DATABASE)
-            try:
-                known = compare(store, category, self._found, self._chosen).conflicts
-                conflict = next((c for c in known if c.period == period), None)
-                if conflict is None or content not in {
-                    conflict.stored, *(option.content for option in conflict.options)
-                }:  # fmt: skip
-                    raise IntakeError(f"{category} 第 {period} 期已經沒有這個選項，請重新整理")
-                if conflict.stored is None:
-                    self._chosen[category, period] = content
-                elif content != conflict.stored:
-                    if conflict.fixed:
-                        raise IntakeError("挑選期的資料已經核對過，不能改")
-                    store.correct_period(category, period, *content)
-                if conflict.stored is not None:
-                    # 不選的那些不再提起，直到下次重新取得。
+        try:
+            with places.working("backfill"):
+                store = Store(self.database)
+                try:
+                    all_pending = store.pending_conflicts()
+                    for unresolved in all_pending:
+                        for option in unresolved.options:
+                            item = Found(
+                                unresolved.category,
+                                unresolved.period,
+                                option.date,
+                                option.outcome,
+                                option.source,
+                            )
+                            if item not in self._found:
+                                self._found.append(item)
+                    pending = next(
+                        (item for item in all_pending
+                         if item.category == category and item.period == period),
+                        None,
+                    )
+                    conflict = self._as_conflict(pending) if pending else None
+                    if conflict is None or content not in {
+                        conflict.stored, *(option.content for option in conflict.options)
+                    }:  # fmt: skip
+                        raise IntakeError(f"{category} 第 {period} 期已經沒有這個選項，請重新整理")
+                    if conflict.stored is None:
+                        self._chosen[category, period] = content
+                        compared = compare(store, category, self._found, self._chosen)
+                        selected = next(
+                            (item for item in compared.new if item.period == period), None
+                        )
+                        if selected is None:
+                            raise IntakeError(
+                                f"{category} 第 {period} 期前面還有未處理的期次，請先處理較早的一期"
+                            )
+                        store.add_periods(
+                            category, [(selected.period, selected.date, selected.outcome)]
+                        )
+                    elif content != conflict.stored:
+                        if conflict.fixed:
+                            raise IntakeError("挑選期的資料已經核對過，不能改")
+                        store.correct_period(category, period, *content)
+                    store.clear_pending_conflict(category, period)
                     self._found = [
                         item for item in self._found
                         if (item.category, item.period) != (category, period)
-                        or item.content == content
-                    ]  # fmt: skip
-                return self._apply(store, [])
-            finally:
-                store.close()
+                    ]
+                    self._chosen.pop((category, period), None)
+                    updated = self._apply(store, [])
+                    if conflict.stored is None:
+                        added = dict(updated.added)
+                        added[category] = added.get(category, 0) + 1
+                        updated = updated._replace(added=added)
+                    self.latest = updated
+                    return updated
+                finally:
+                    store.close()
+        except OSError as error:
+            raise _explain_os_error(error, "更新期次選擇") or IntakeError(
+                f"更新期次選擇時發生錯誤：{error}"
+            ) from error
 
     def _apply(self, store: Store, problems: Sequence[str]) -> Updated:
         added: dict[str, int] = {}
         gaps: dict[str, int] = {}
         conflicts: list[Conflict] = []
+        for pending in store.pending_conflicts():
+            for option in pending.options:
+                item = Found(
+                    pending.category,
+                    pending.period,
+                    option.date,
+                    option.outcome,
+                    option.source,
+                )
+                if item not in self._found:
+                    self._found.append(item)
+        comparisons = []
         for category in CATEGORIES:
             if not any(item.category == category for item in self._found):
                 continue
             compared = compare(store, category, self._found, self._chosen)
-            store.add_periods(category, [(i.period, i.date, i.outcome) for i in compared.new])
-            added[category] = len(compared.new)
+            comparisons.append((category, compared))
             conflicts += compared.conflicts
             if compared.gap is not None:
                 gaps[category] = compared.gap
+        if conflicts:
+            store.remember_conflicts(self._as_pending(conflict) for conflict in conflicts)
+        pending = tuple(self._as_conflict(item) for item in store.pending_conflicts())
+        if pending:
+            blocked = {conflict.category for conflict in pending if conflict.stored is not None}
+            for category, compared in comparisons:
+                if category in blocked:
+                    added[category] = 0
+                    continue
+                store.add_periods(category, [(i.period, i.date, i.outcome) for i in compared.new])
+                added[category] = len(compared.new)
+            self.latest = Updated(added, pending, gaps, tuple(problems))
+            return self.latest
+        for category, compared in comparisons:
+            store.add_periods(category, [(i.period, i.date, i.outcome) for i in compared.new])
+            added[category] = len(compared.new)
         self.latest = Updated(added, tuple(conflicts), gaps, tuple(problems))
         return self.latest

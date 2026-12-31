@@ -11,7 +11,7 @@ import os
 import re
 import shutil
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import NamedTuple
 
@@ -209,10 +209,43 @@ def check_vacant(target: Path) -> None:
         )
 
 
+def _publish_error(error: OSError, action: str) -> PlaceError | None:
+    if error.errno in (errno.ENOSPC, errno.EDQUOT):
+        return PlaceError(
+            f"磁碟空間不足，無法{action}。原有資料與備份都已保留，請騰出空間後再試一次。"
+        )
+    if isinstance(error, PermissionError) or error.errno in (
+        errno.EACCES,
+        errno.EPERM,
+        errno.EROFS,
+    ):
+        return PlaceError(
+            f"沒有權限，無法{action}。原有資料與備份都已保留，請確認資料夾與檔案權限後再試一次。"
+        )
+    return None
+
+
+def _fsync_dir(directory: Path) -> None:
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        with suppress(OSError):
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def publish(finished: Path, destination: Path | None = None) -> None:
     """把核對過的資料庫放到正式位置。那裡已經有資料庫或舊的日誌檔時拒絕，不覆蓋。"""
     target = DATABASE if destination is None else destination
-    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        if explained := _publish_error(error, "建立正式資料庫資料夾"):
+            raise explained from error
+        raise
     check_vacant(target)
     try:
         target.hardlink_to(finished)  # 目的地已存在時會失敗，不會蓋掉
@@ -220,20 +253,49 @@ def publish(finished: Path, destination: Path | None = None) -> None:
         raise PlaceError("已經有正式資料庫，不會覆蓋。") from None
     except OSError as error:
         if error.errno != errno.EXDEV:
+            if explained := _publish_error(error, "放入正式資料庫"):
+                raise explained from error
             raise
+        staged = target.with_name(f".{target.name}.{os.getpid()}.tmp")
         try:
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        except FileExistsError:
-            raise PlaceError("已經有正式資料庫，不會覆蓋。") from None
+            fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except OSError as stage_error:
+            if explained := _publish_error(stage_error, "寫入暫存資料庫"):
+                raise explained from stage_error
+            raise
         try:
             with os.fdopen(fd, "wb") as out, finished.open("rb") as src:
                 shutil.copyfileobj(src, out)
                 out.flush()
                 os.fsync(out.fileno())
-        except BaseException:
-            target.unlink(missing_ok=True)
+            check_vacant(target)
+            try:
+                os.link(staged, target)
+            except FileExistsError:
+                raise PlaceError("已經有正式資料庫，不會覆蓋。") from None
+            except OSError as link_error:
+                if explained := _publish_error(link_error, "放入正式資料庫"):
+                    raise explained from link_error
+                if link_error.errno in (errno.EXDEV, errno.EOPNOTSUPP):
+                    raise PlaceError(
+                        "目前的檔案系統不支援安全發布還原資料庫；正式位置沒有被更動，請改在可建立硬連結的磁碟還原。"
+                    ) from link_error
+                raise
+        except OSError as copy_error:
+            staged.unlink(missing_ok=True)
+            if explained := _publish_error(copy_error, "放入正式資料庫"):
+                raise explained from copy_error
             raise
-    finished.unlink()
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+        finally:
+            staged.unlink(missing_ok=True)
+    for stale in target.parent.glob(f".{target.name}.*.tmp"):
+        with suppress(OSError):
+            stale.unlink(missing_ok=True)
+    _fsync_dir(target.parent)
+    finished.unlink(missing_ok=True)
 
 
 def publish_backup(finished: Path, name: str, folder: Path | None = None) -> Path:
@@ -241,13 +303,20 @@ def publish_backup(finished: Path, name: str, folder: Path | None = None) -> Pat
     if "/" in name or not re.fullmatch(r"msa-.+\.db\.gz", name):
         raise ValueError(f"備份檔名不合規範：{name}")
     directory = backup_folder() if folder is None else folder
-    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        if explained := _publish_error(error, "建立備份資料夾"):
+            raise explained from error
+        raise
     target = directory / name
     previous = [path for path in directory.glob("msa-*.db.gz") if path != target]
     try:
         os.replace(finished, target)
     except OSError as error:
         if error.errno != errno.EXDEV:
+            if explained := _publish_error(error, "放入新備份"):
+                raise explained from error
             raise
         staged = directory / f".{name}.tmp"
         try:
@@ -256,10 +325,17 @@ def publish_backup(finished: Path, name: str, folder: Path | None = None) -> Pat
                 out.flush()
                 os.fsync(out.fileno())
             os.replace(staged, target)
+        except OSError as copy_error:
+            staged.unlink(missing_ok=True)
+            if explained := _publish_error(copy_error, "放入新備份"):
+                raise explained from copy_error
+            raise
         except BaseException:
             staged.unlink(missing_ok=True)
             raise
-        finished.unlink()
+        finished.unlink(missing_ok=True)
+    _fsync_dir(directory)
     for old in previous:
-        old.unlink(missing_ok=True)
+        with suppress(OSError):
+            old.unlink(missing_ok=True)
     return target

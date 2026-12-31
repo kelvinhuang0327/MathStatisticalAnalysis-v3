@@ -471,18 +471,64 @@ def test_the_status_page_counts_the_next_period(home: Path) -> None:
     assert found["next_period"] == fixed()[0][1]
 
 
-def test_an_older_database_gets_the_new_table_once(
+def test_a_missing_ahead_table_is_not_repaired_as_an_old_schema(
     home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     run()
-    before = contents()
     store = Store(places.DATABASE)
     store.db.execute("DROP TABLE ahead")
     store.close()
     with pytest.raises(StoreError, match="結構和目前的程式不同"):
         Store(places.DATABASE)
-    assert main(["run", "--backfill"]) == 0
-    assert "已補上" in capsys.readouterr().out
-    assert contents() == before
-    assert main(["run", "--backfill"]) == 0
-    assert "已補上" not in capsys.readouterr().out
+    assert main(["run", "--backfill"]) == 1
+    assert "結構和目前的程式不同" in capsys.readouterr().err
+
+
+def test_clock_behind_skips_ahead_but_backfills_history(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from msa import store as sm
+
+    last = add_period(1)
+    run()
+    before_ahead = fixed()
+    assert len(before_ahead) == 3
+
+    # 模擬電腦時間倒退到已記錄的 ahead.made 之前。
+    recorded = max(row[4] for row in before_ahead)
+    next_period = before_ahead[0][1]
+    store = Store(places.DATABASE)
+    next_day = (date.today() + timedelta(2)).isoformat()
+    store.add_periods("T539", [(next_period, next_day, pack_outcome("T539", range(1, 6)))])
+    store.close()
+
+    class FakeDateTime(datetime):
+        current = datetime.fromtimestamp(recorded - 120, tz=UTC)
+
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:
+            return cls.current
+
+    monkeypatch.setattr(sm, "datetime", FakeDateTime)
+    finished = run()[-1]
+    assert any("電腦時間早於資料庫已記錄的時間" in p for p in finished.problems)
+    assert fixed() == before_ahead  # 沒有寫入新的事前固定
+    assert {period for _, period, _, _ in contents()["result"]} >= {last, next_period}  # 補算照常
+
+
+def test_write_skips_ahead_when_clock_rolls_back_during_compute(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_period(1)
+    store = Store(places.DATABASE)
+    pieces, _ = plan(store, "T539")
+    history = History(store, "T539")
+    computed = core.compute(history, pieces[0], {})
+    assert computed.ahead
+    monkeypatch.setattr(store, "clock_behind", lambda: True)
+    _, problems = core._write(store, computed)
+    store.close()
+    assert any("電腦時間早於資料庫已記錄的時間" in p for p in problems)
+    assert fixed() == []

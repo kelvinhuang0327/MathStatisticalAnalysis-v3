@@ -238,3 +238,105 @@ def test_other_copies_next_to_the_repository_are_reported(tmp_path: Path) -> Non
     assert check_copies(tmp_path / "repo") == [
         "repo-test：不要在旁邊另外複製一份。需要分開修改時用工作樹"
     ]
+
+
+def test_cross_device_publish_killed_mid_copy_leaves_no_partial_database(
+    main: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+    import os
+    import select
+    import shutil
+    import signal
+
+    source = main / "finished.db"
+    payload = b"SQLite format 3\x00" + b"x" * 2048
+    source.write_bytes(payload)
+
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(read_fd)
+
+            def exdev(self: Path, target: Path) -> None:
+                raise OSError(errno.EXDEV, "cross device")
+
+            def partial(src: object, dst: object, *args: object, **kwargs: object) -> None:
+                data = src.read(100)  # type: ignore[attr-defined]
+                dst.write(data)  # type: ignore[attr-defined]
+                dst.flush()  # type: ignore[attr-defined]
+                os.fsync(dst.fileno())  # type: ignore[attr-defined]
+                os.write(write_fd, b"G")
+                os.read(write_fd, 1)
+
+            Path.hardlink_to = exdev  # type: ignore[method-assign]
+            shutil.copyfileobj = partial  # type: ignore[assignment]
+            publish(source)
+        finally:
+            os._exit(0)
+    os.close(write_fd)
+    try:
+        ready, _, _ = select.select([read_fd], [], [], 30)
+        assert ready and os.read(read_fd, 1) == b"G"
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    finally:
+        os.close(read_fd)
+
+    assert not places.DATABASE.exists()
+    assert source.read_bytes() == payload
+
+    def exdev_retry(self: Path, target: Path) -> None:
+        raise OSError(errno.EXDEV, "cross device")
+
+    monkeypatch.setattr(Path, "hardlink_to", exdev_retry)
+    publish(source)
+    assert places.DATABASE.read_bytes() == payload
+    assert not source.exists()
+    assert list(places.DATABASE.parent.glob(".msa.db.*.tmp")) == []
+
+
+def test_cross_device_publish_refuses_existing_database_and_cleans_temp(
+    main: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    (main / "data").mkdir(exist_ok=True)
+    places.DATABASE.write_bytes(b"existing")
+    source = main / "new.db"
+    source.write_bytes(b"new")
+
+    def exdev(self: Path, target: Path) -> None:
+        raise OSError(errno.EXDEV, "cross device")
+
+    monkeypatch.setattr(Path, "hardlink_to", exdev)
+    with pytest.raises(PlaceError, match="不會覆蓋"):
+        publish(source)
+    assert places.DATABASE.read_bytes() == b"existing"
+    assert source.read_bytes() == b"new"
+    assert list(places.DATABASE.parent.glob(".msa.db.*.tmp")) == []
+
+
+def test_cross_device_publish_does_not_overwrite_racing_database(
+    main: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    source = main / "finished.db"
+    source.write_bytes(b"verified source")
+
+    def exdev(self: Path, target: Path) -> None:
+        raise OSError(errno.EXDEV, "cross device")
+
+    def race(source_path: Path, target: Path) -> None:
+        target.write_bytes(b"created by another process")
+        raise OSError(errno.EOPNOTSUPP, "no hard links")
+
+    monkeypatch.setattr(Path, "hardlink_to", exdev)
+    monkeypatch.setattr("msa.places.os.link", race)
+    with pytest.raises(PlaceError, match="不支援安全發布"):
+        publish(source)
+    assert places.DATABASE.read_bytes() == b"created by another process"
+    assert source.read_bytes() == b"verified source"
+    assert list(places.DATABASE.parent.glob(".msa.db.*.tmp")) == []
