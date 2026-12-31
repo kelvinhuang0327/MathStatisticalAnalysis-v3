@@ -15,7 +15,7 @@ from enum import StrEnum
 from fractions import Fraction
 from typing import NamedTuple
 
-from msa.chance import OUTCOMES, random_chance
+from msa.chance import OUTCOMES, luck_chance, random_chance
 from msa.periods import Phase
 from msa.store import State, Store
 from msa.strategies.lookahead import no_rank_reason
@@ -35,6 +35,8 @@ FULL_SKIPS = 150
 依舊正式庫的實際分布決定：略過 150 期時，B649 有 119 個策略完整、P638 73 個、T539 93 個；
 再往後略過，也只多出幾個。
 """
+BEYOND_LUCK_THRESHOLD = 0.05
+"""修正後的機率低於這個數字，才標示「超過運氣範圍」。"""
 
 
 class RankingError(Exception):
@@ -55,6 +57,7 @@ class Row(NamedTuple):
     structure_gain: Fraction | None = None  # 精確期望 − 基準
     prediction_gain: Fraction | None = None  # 達標率 − 精確期望
     same_as: str | None = None  # 每一期的組合都和這個策略相同
+    luck_chance: float | None = None  # 修正後的運氣機率：1 − (1 − p)^m
 
 
 class Ranking(NamedTuple):
@@ -66,11 +69,21 @@ class Ranking(NamedTuple):
     baseline: Fraction
     margin: float
     rows: tuple[Row, ...]
+    beyond_luck: int = 0  # 超過運氣範圍的策略數（組合互不相同）
 
 
 def margin(rate: Fraction, periods: int) -> float:
     """純粹因為運氣，達標率大約會上下浮動多少（95% 的情況）。"""
     return 1.96 * math.sqrt(rate * (1 - rate) / periods)
+
+
+def _adjust_luck(chance: float, count: int) -> float:
+    """同時比較 count 個不同策略時，至少一個純靠運氣達到這個成績的機率：1 − (1 − p)^m。"""
+    if chance <= 0.0:
+        return 0.0
+    if chance >= 1.0:
+        return 1.0
+    return min(1.0, max(0.0, -math.expm1(count * math.log1p(-chance))))
 
 
 def periods_of(store: Store, category: str, window: Window) -> list[tuple[int, str, str]]:
@@ -97,7 +110,7 @@ def rank(store: Store, category: str, groups: int, window: Window) -> Ranking:
     numbers = tuple(period for period, _, _ in chosen)
     baseline = baseline_of((rule for _, rule, _ in chosen), groups)
 
-    complete: list[tuple[Row, str]] = []
+    complete: list[tuple[Row, str, list[int]]] = []
     unranked: list[Row] = []
     strategies = store.db.execute(
         "SELECT s.code,s.name,v.id FROM strategy s JOIN version v ON v.strategy=s.id "
@@ -105,12 +118,12 @@ def rank(store: Store, category: str, groups: int, window: Window) -> Ranking:
         (category, groups),
     ).fetchall()
     for code, name, version in strategies:
-        row, played = _summarize(store, category, code, name, version, numbers, baseline)
-        if played is None:
+        row, played, ways = _summarize(store, category, code, name, version, numbers, baseline)
+        if played is None or ways is None:
             unranked.append(row)
         else:
-            complete.append((row, played))
-    ranked = _assign_ranks(complete)
+            complete.append((row, played, ways))
+    ranked, beyond_luck = _assign_ranks(complete, category)
     for row in ranked:
         if row.evaluated != len(chosen):
             raise RankingError(f"{row.code} 的評估期數和期號清單不同，整張排行不輸出")
@@ -120,6 +133,7 @@ def rank(store: Store, category: str, groups: int, window: Window) -> Ranking:
         category, groups, window, numbers, fingerprint.hexdigest(), baseline,
         margin(baseline, len(chosen)),
         (*ranked, *unranked),
+        beyond_luck,
     )  # fmt: skip
 
 
@@ -142,8 +156,8 @@ def measure(store: Store, code: str, window: Window) -> Row:
 def _summarize(
     store: Store, category: str, code: str, name: str, version: int,
     periods: Sequence[int], baseline: Fraction,
-) -> tuple[Row, str | None]:  # fmt: skip
-    """一個策略在這份期號清單上的成績；可以排名時一併回傳全部組合的指紋。"""
+) -> tuple[Row, str | None, list[int] | None]:  # fmt: skip
+    """一個策略在這份期號清單上的成績；可以排名時一併回傳全部組合的指紋與各期 ways。"""
     barred = no_rank_reason(category, name)
     found = store.db.execute(
         "SELECT r.state,r.groups,c.success,c.ways FROM result r "
@@ -161,7 +175,7 @@ def _summarize(
         waiting["沒有結果"] = total - len(found)
         details = "、".join(f"{state} {count} 期" for state, count in waiting.items() if count)
         reason = f"期數不足 {len(scored)} / {total}（{details}）"
-        return Row(code, name, None, barred or reason, len(scored), total - len(scored)), None
+        return Row(code, name, None, barred or reason, len(scored), total - len(scored)), None, None
 
     successes = sum(success for _, success, _ in scored)
     rate = Fraction(successes, total)
@@ -172,31 +186,42 @@ def _summarize(
         structure_gain=expected - baseline, prediction_gain=rate - expected,
     )  # fmt: skip
     if barred:
-        return row, None
+        return row, None, None
     digest = hashlib.sha256()
     for played, _, _ in scored:  # 組的先後不影響成績，排序後再比
         digest.update(b"".join(sorted(played[i : i + 8] for i in range(0, len(played), 8))))
-    return row, digest.hexdigest()
+    return row, digest.hexdigest(), [ways for _, _, ways in scored]
 
 
-def _assign_ranks(complete: list[tuple[Row, str]]) -> list[Row]:
+def _assign_ranks(
+    complete: list[tuple[Row, str, list[int]]], category: str
+) -> tuple[list[Row], int]:
     """達標期數多的在前，相同就並列。組合完全相同的策略只佔一個名次。"""
-    first: dict[str, Row] = {}
-    for row, played in complete:
-        first.setdefault(played, row)
+    first: dict[str, tuple[Row, list[int]]] = {}
+    for row, played, ways in complete:
+        first.setdefault(played, (row, ways))
+    if not first:
+        return [], 0
     if len(first) == 1:
         reason = "這個組數只有一種組合，沒有比較對象"
-        first_code = next(iter(first.values())).code
+        first_code = next(iter(first.values()))[0].code
         return [
             row._replace(reason=reason, same_as=None if row.code == first_code else first_code)
-            for row, _ in complete
-        ]
-    scores = [row.successes or 0 for row in first.values()]
+            for row, _, _ in complete
+        ], 0
+    count = len(first)
+    adjusted = {
+        played: _adjust_luck(luck_chance(category, ways, row.successes or 0), count)
+        for played, (row, ways) in first.items()
+    }
+    beyond_luck = sum(chance < BEYOND_LUCK_THRESHOLD for chance in adjusted.values())
+    scores = [row.successes or 0 for row, _ in first.values()]
     ranked = [
         row._replace(
             rank=1 + sum(score > (row.successes or 0) for score in scores),
-            same_as=None if first[played] is row else first[played].code,
+            same_as=None if first[played][0] is row else first[played][0].code,
+            luck_chance=adjusted[played],
         )
-        for row, played in complete
+        for row, played, _ in complete
     ]
-    return sorted(ranked, key=lambda row: (row.rank, row.code))
+    return sorted(ranked, key=lambda row: (row.rank, row.code)), beyond_luck

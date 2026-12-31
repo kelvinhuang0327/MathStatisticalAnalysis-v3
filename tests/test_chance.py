@@ -1,11 +1,11 @@
 import random
 from fractions import Fraction
-from itertools import combinations
+from itertools import combinations, product
 
 import pytest
 
 import reference
-from msa.chance import OUTCOMES, _misses, exact_ways, random_chance, shape_of
+from msa.chance import OUTCOMES, _misses, exact_ways, luck_chance, random_chance, shape_of
 from msa.groups import pack
 from msa.rules import RULES
 
@@ -110,3 +110,53 @@ def test_an_empty_portfolio_has_no_chance() -> None:
         exact_ways("T539-1", [])
     with pytest.raises(ValueError):
         random_chance("T539-1", 0)
+
+
+def _enumerate_tail(total: int, ways: list[int], successes: int) -> float:
+    probs = [w / total for w in ways]
+    tail = 0.0
+    for bits in product((0, 1), repeat=len(probs)):
+        if sum(bits) >= successes:
+            weight = 1.0
+            for bit, prob in zip(bits, probs, strict=True):
+                weight *= prob if bit else 1.0 - prob
+            tail += weight
+    return tail
+
+
+def test_luck_chance_matches_enumeration_for_small_varying_periods() -> None:
+    total = OUTCOMES["T539"]
+    distinct = [total // 20 + i * (total // 17) for i in range(10)]
+    mixed = [0, total // 10, total // 10, total // 3, total // 3, total // 3, total // 2, total]
+    for ways in (distinct, mixed):
+        for successes in range(-1, len(ways) + 2):
+            expected = _enumerate_tail(total, ways, successes)
+            assert abs(luck_chance("T539", ways, successes) - expected) <= 1e-12
+
+
+def test_luck_chance_handles_2000_periods_and_boundaries() -> None:
+    total = OUTCOMES["B649"]
+    uniform = [total // 7] * 2000
+    varying = [total // 10 + (i % 41) * (total // 200) for i in range(2000)]
+    for ways in (uniform, varying):
+        assert luck_chance("B649", ways, 0) == 1.0
+        assert luck_chance("B649", ways, -3) == 1.0
+        assert luck_chance("B649", ways, 2001) == 0.0
+        values = [luck_chance("B649", ways, k) for k in (0, 200, 300, 400, 2000)]
+        assert all(earlier >= later for earlier, later in zip(values, values[1:], strict=False))
+    high = [total - 1000 * (i % 10 + 1) for i in range(2000)]
+    expected_all = 1.0
+    for w in high:
+        expected_all *= w / total
+    assert luck_chance("B649", high, 2000) == pytest.approx(expected_all, rel=1e-9, abs=1e-12)
+    assert luck_chance("B649", [0] * 5, 1) == 0.0
+    assert luck_chance("B649", [total] * 5, 5) == 1.0
+
+
+def test_luck_chance_rejects_invalid_inputs() -> None:
+    with pytest.raises(ValueError, match="至少要有一期"):
+        luck_chance("T539", [], 0)
+    with pytest.raises(ValueError, match="ways 必須介於"):
+        luck_chance("T539", [-1, 10], 1)
+    with pytest.raises(ValueError, match="ways 必須介於"):
+        luck_chance("T539", [OUTCOMES["T539"] + 1], 1)
