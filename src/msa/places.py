@@ -196,10 +196,24 @@ def work_states() -> dict[str, bool]:
     return states
 
 
+def check_vacant(target: Path) -> None:
+    """正式位置必須是空的。SQLite 會把旁邊的舊日誌檔寫進新放的資料庫，所以日誌檔也不能有。"""
+    if target.exists():
+        raise PlaceError("已經有正式資料庫，不會覆蓋。")
+    beside = [target.with_name(target.name + end) for end in ("-journal", "-wal", "-shm")]
+    left = "、".join(path.name for path in beside if path.exists())
+    if left:
+        raise PlaceError(
+            f"{target.parent.name}/ 裡還有舊資料庫留下的 {left}，會混進新的資料庫。"
+            "請先把它移到別的地方，再執行一次。"
+        )
+
+
 def publish(finished: Path, destination: Path | None = None) -> None:
-    """把核對過的資料庫放到正式位置。已經有正式資料庫時拒絕，不覆蓋。"""
+    """把核對過的資料庫放到正式位置。那裡已經有資料庫或舊的日誌檔時拒絕，不覆蓋。"""
     target = DATABASE if destination is None else destination
     target.parent.mkdir(parents=True, exist_ok=True)
+    check_vacant(target)
     try:
         target.hardlink_to(finished)  # 目的地已存在時會失敗，不會蓋掉
     except FileExistsError:
