@@ -1,7 +1,7 @@
 """參數用到未來資料的策略：保留結果，但不給名次。
 
 參數如果是看過挑選期終點之後的資料才挑出來的，在挑選期的成績就不能代表它真的會選。
-名單來自舊系統的參數來源清單（CONFIRMED_FUTURE），加上寫死同一組設定的策略；結構版與期序修正版由名稱結尾決定，不用另外登記。
+名單來自舊系統的參數來源清單（CONFIRMED_FUTURE）與原始程式的提交紀錄，加上寫死同一組設定的策略；結構版與期序修正版由名稱結尾決定，不用另外登記。
 新策略如果執行到名單裡的程式卻沒有登記在 USES，測試會失敗。
 """
 
@@ -10,6 +10,7 @@ from msa.strategies import LAYOUT, SOURCE_ORDER
 
 _ELITE = "六種期數設定依回測成績挑出，沒有記錄用到哪一期為止"
 _SAME_AS_ELITE = f"設定和 elite7 完全相同，{_ELITE}"
+_REVIEW = "於 2026-02-11 參考 115000012 期的檢討後加上，超過挑選期終點 115000011"
 
 FUTURE: dict[str, dict[str, str]] = {
     "B649": {
@@ -20,8 +21,18 @@ FUTURE: dict[str, dict[str, str]] = {
         "legacy_composite__quick_predict_5bet_ts3_markov_freqort": (
             "收錄依據是 101000079 到 115000018 的成績，超過挑選期終點 115000011"
         ),
+        # 提交紀錄寫明設定的由來，寫死同一個設定的策略一起列（Owner 2026-12-31 決定）。
+        "legacy_biglotto__backtest_p0p1_upgrade__15e895017d2f": f"回聲加分與灰色地帶{_REVIEW}",
+        "biglotto_p0_2bet_bet1": f"回聲加分{_REVIEW}",
+        "biglotto_p0_2bet_bet2": f"回聲加分{_REVIEW}",
     },
-    "P638": {"power_biglotto_elite_7bet": f"沿用 B649 同一個方法的設定，{_ELITE}"},
+    "P638": {
+        "power_biglotto_elite_7bet": f"沿用 B649 同一個方法的設定，{_ELITE}",
+        "power_biglotto_p0_echo_2bet": (
+            "沿用 B649 同一個方法的設定，回聲加分於 2026-02-11 才加上，晚於挑選期終點 114000065"
+        ),
+    },
+    # t539_biglotto_p0_echo_2bet 不列：回聲加分在 2026-02 就有，早於 T539 的挑選期終點。
     "T539": {"t539_biglotto_elite_7bet": f"沿用 B649 同一個方法的設定，{_ELITE}"},
 }
 """參數本身用到未來資料的策略，以及依據。"""
