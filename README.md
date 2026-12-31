@@ -116,6 +116,12 @@ MSA_LEGACY_DB=舊正式庫的路徑 uv run --frozen pytest tests/test_legacy_rea
 MSA_VERIFY=2 uv run --frozen pytest tests/test_strategies_real.py
 ```
 
+階段 13 的新舊系統完整比對只在指定舊程式庫時執行，會核對切換後期次與已固定的下一期，並檢查舊系統排程當時存下的 B649 組合（約 4 分鐘）：
+
+```bash
+MSA_PARALLEL_OLD='舊程式庫的路徑' uv run --frozen pytest -s tests/test_parallel_real.py
+```
+
 ## 策略
 
 策略只做一件事：輸入目標期以前的期次，輸出目標期的組合。
