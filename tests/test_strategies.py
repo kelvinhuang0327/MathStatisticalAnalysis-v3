@@ -700,6 +700,25 @@ def test_no_rank_reasons_separate_late_settings_from_late_strategy_lists() -> No
     assert "2026-09-10" in late
 
 
+def test_echo_2bet_future_reasons_put_periods_in_audit_details() -> None:
+    cases = (
+        ("B649", "legacy_biglotto__backtest_p0p1_upgrade__15e895017d2f", "115000011"),
+        ("B649", "biglotto_p0_2bet_bet1", "115000011"),
+        ("B649", "biglotto_p0_2bet_bet2", "115000011"),
+        ("P638", "power_biglotto_p0_echo_2bet", "114000065"),
+    )
+    for category, name, selection_end in cases:
+        reason = no_rank_reason(category, name)
+        assert reason is not None
+        assert reason.startswith("參數用到未來資料：")
+        cause, audit_details = reason.split("查核期號：", maxsplit=1)
+        assert "設定" in cause and "加入" in cause
+        assert "115000012" in audit_details
+        assert selection_end in audit_details
+
+    assert no_rank_reason("T539", "t539_biglotto_p0_echo_2bet") is None
+
+
 def test_only_earlier_periods_are_accepted(history: dict[str, tuple[Draw, ...]]) -> None:
     rows = history["T539"]
     strategy = find("T539", next(iter(ENTRIES["T539"])))
