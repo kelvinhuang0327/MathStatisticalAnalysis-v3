@@ -1,3 +1,5 @@
+import errno
+import sqlite3
 import subprocess
 
 import pytest
@@ -99,6 +101,44 @@ def test_notification_errors_do_not_change_update_exit_code(
     monkeypatch.setattr(notify.subprocess, "run", fail_run)
 
     assert cli.main(["run", "--update"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("service", "expected"),
+    [(notify.NIGHTLY_SERVICE, 1), ("manual-run", 0)],
+    ids=["scheduled", "manual"],
+)
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (OSError(errno.ENOSPC, "No space left on device"), "磁碟空間不足。"),
+        (sqlite3.OperationalError("disk I/O error"), notify.NIGHTLY_DEFAULT_REASON),
+        (RuntimeError("unexpected"), notify.NIGHTLY_DEFAULT_REASON),
+    ],
+    ids=["disk-full", "database", "crash"],
+)
+def test_an_error_during_the_scheduled_update_still_notifies(
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    reason: str,
+    service: str,
+    expected: int,
+) -> None:
+    monkeypatch.setenv("XPC_SERVICE_NAME", service)
+    calls: list[list[str]] = []
+
+    def update() -> int:
+        raise error
+
+    monkeypatch.setattr(cli, "update", update)
+    monkeypatch.setattr(notify.subprocess, "run", lambda command, **_: calls.append(command))
+
+    if isinstance(error, OSError):
+        assert cli.main(["run", "--update"]) == 1
+    else:
+        with pytest.raises(type(error)):
+            cli.main(["run", "--update"])
+    assert [command[-1] for command in calls] == [f"{reason}請開啟系統狀態頁查看。"] * expected
 
 
 def test_notification_arguments_keep_quotes_and_newlines_out_of_script() -> None:
