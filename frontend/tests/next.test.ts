@@ -150,6 +150,21 @@ test('顯示期號、截止與固定時間、合併策略與無名次原因，�
   expect(app.get('article button').text()).toBe('已複製')
 })
 
+test('只在 1 到 3 月、而且會加開的類別，提醒日期可能提早', async () => {
+  const words = '春節加開時可能提早'
+  await start('#/next')
+  expect(app.text()).toContain(words)
+  app.unmount()
+  await start('#/next?category=P638')
+  expect(app.text()).toContain('第 116000001 期')
+  expect(app.text()).not.toContain(words)
+  app.unmount()
+  answers['/api/next?category=B649'] = { ...NEXT, closes_at: '2027-04-02T20:00:00+08:00' }
+  await start('#/next')
+  expect(app.text()).toContain('第 116000001 期')
+  expect(app.text()).not.toContain(words)
+})
+
 test('P638 顯示與複製都包含第二區', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { writeText } })

@@ -37,6 +37,11 @@ const chosenGroups = computed(() =>
 const selectedSize = computed(
   () => sizes.value.find((item) => item.groups === data.value?.groups) ?? null,
 )
+/** 春節加開都在 1 到 3 月，而且只有 B649 與 T539；P638 從來沒有加開。 */
+const mayComeEarlier = computed(
+  () =>
+    data.value?.category !== 'P638' && Number(data.value?.closes_at?.slice(5, 7) ?? 12) <= 3,
+)
 const expanded = ref(false)
 const copied = ref<string | null>(null)
 const failed = ref(false)
@@ -133,6 +138,7 @@ async function copy(item: Proposed, key: string) {
     <template v-else>
       <p class="facts">
         第 <strong>{{ data.period }}</strong> 期，{{ moment(data.closes_at!) }} 截止。<br />
+        <span v-if="mayComeEarlier" class="soft">日期照平常的星期推算，春節加開時可能提早。<br /></span>
         <span class="soft">
           {{ moment(data.fixed_at!) }} 固定，只用到 {{ data.seen_until }} 期以前的資料。
           <template v-if="selectedSize">
