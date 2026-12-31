@@ -118,7 +118,7 @@ class PeriodRecord(BaseModel):
     state: str
     success: bool | None
     groups: list[PlayedGroup]
-    recomputed: bool
+    origin: str | None  # 事前固定或事後重算；挑選期是空的
 
 
 class RecordsPage(BaseModel):
@@ -156,6 +156,8 @@ class CategoryStatus(BaseModel):
     scored: int
     missing: int
     next_period: int | None  # 手動輸入時預填的期號
+    ahead: int  # 下一期已經事前固定的策略
+    waiting: int  # 現在還來得及固定、還沒固定的策略
 
 
 class BackfillStatus(BaseModel):

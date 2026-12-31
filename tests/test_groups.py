@@ -1,7 +1,7 @@
 import pytest
 
 from msa.groups import first_zone, is_valid, pack, pack_outcome, second_zone, unpack
-from msa.periods import BOUNDARIES, SEALED, Phase, phase
+from msa.periods import BOUNDARIES, SEALED, Phase, closes_at, following, phase
 
 
 @pytest.mark.parametrize(
@@ -71,3 +71,24 @@ def test_every_boundary_belongs_to_the_right_phase() -> None:
         assert phase(category, gap_end + 1) is Phase.AFTER
         with pytest.raises(ValueError):
             phase(category, first - 1)
+
+
+@pytest.mark.parametrize(
+    ("category", "period", "day", "expected"),
+    [
+        ("B649", 115000117, "2026-12-25", (115000118, "2026-12-29")),
+        ("B649", 115000118, "2026-12-29", (116000001, "2027-01-01")),  # 跨年
+        ("P638", 115000104, "2026-12-28", (115000105, "2026-12-31")),
+        ("P638", 115000105, "2026-12-31", (116000001, "2027-01-04")),
+        ("T539", 115000315, "2026-12-30", (115000316, "2026-12-31")),
+        ("T539", 116000002, "2027-01-02", (116000003, "2027-01-04")),  # 星期日沒有
+    ],
+)
+def test_the_following_period(
+    category: str, period: int, day: str, expected: tuple[int, str]
+) -> None:
+    assert following(category, period, day) == expected
+
+
+def test_the_cutoff_is_eight_in_the_evening_in_taiwan() -> None:
+    assert closes_at("2027-01-01").isoformat() == "2027-01-01T20:00:00+08:00"

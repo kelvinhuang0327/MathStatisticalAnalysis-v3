@@ -1,5 +1,6 @@
 import sqlite3
 from collections.abc import Callable
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,7 @@ import pytest
 from msa.groups import pack, pack_outcome
 from msa.periods import BOUNDARIES
 from msa.scoring import score_version
-from msa.store import SCHEMA, State, Store, StoreError, encode
+from msa.store import SCHEMA, Awaited, State, Store, StoreError, encode, outdated, upgrade
 
 DAY = "2026-01-01"
 A, B = pack("P638", [1, 2, 3, 4, 5, 6], 1), pack("P638", [1, 2, 3, 4, 5, 6], 8)
@@ -181,6 +182,104 @@ def test_sealed_periods_are_refused(store: Store, period: int, phase: str) -> No
 def test_periods_on_both_sides_of_the_sealed_range_are_accepted(store: Store) -> None:
     store.add_results(1, [(p, State.COMPLETE, (A, B)) for p in (END - 1, GAP_END + 1)])
     assert [row[1] for row in rows(store, "result")] == [END - 1, END, GAP_END + 1]
+
+
+# 第 5 道：事前固定的組合
+
+
+@pytest.fixture
+def target(store: Store) -> Awaited:
+    """最後一期在明天，所以下一期還沒過截止時間。"""
+    tomorrow = (date.today() + timedelta(1)).isoformat()
+    store.add_periods("P638", [(GAP_END + 2, tomorrow, OUTCOME)])
+    found = store.awaited("P638")
+    assert found and found.open
+    return found
+
+
+def test_groups_can_be_fixed_once_for_the_next_period(store: Store, target: Awaited) -> None:
+    store.add_ahead(1, target, State.COMPLETE, (A, B))
+    before = rows(store, "ahead")
+    store.add_ahead(1, target, State.COMPLETE, (A, B))
+    assert rows(store, "ahead") == before and len(before) == 1
+    with pytest.raises(StoreError, match="已經固定了不同的組合"):
+        store.add_ahead(1, target, State.COMPLETE, (B, A))
+    for sql in (
+        "UPDATE ahead SET made=made-9",
+        "DELETE FROM ahead",
+        f"INSERT OR REPLACE INTO ahead SELECT version,period,basis,date,made,state,"
+        f"x'{encode((A, A)).hex()}' FROM ahead",
+    ):
+        with pytest.raises(sqlite3.IntegrityError, match="事前固定的組合不能|已經固定了不同"):
+            store.db.execute(sql)
+    assert rows(store, "ahead") == before
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"period": GAP_END + 2}, "已經有結果"),
+        ({"basis": "0" * 64}, "沒有用到最新的期次"),
+        ({"period": GAP_END}, "只有切換後"),
+        ({"date": DAY}, "過了截止時間"),
+        ({"date": "不是日期"}, "過了截止時間"),
+    ],
+)
+def test_groups_that_are_not_ahead_are_refused(
+    store: Store, target: Awaited, change: dict[str, object], message: str
+) -> None:
+    with pytest.raises(StoreError, match=message):
+        store.add_ahead(1, target._replace(**change), State.COMPLETE, (A, B))
+    assert rows(store, "ahead") == []
+
+
+def test_the_time_cannot_be_made_up(store: Store, target: Awaited) -> None:
+    for minutes in (-10, 10):
+        with pytest.raises(sqlite3.IntegrityError, match="過了截止時間"):
+            store.db.execute(
+                "INSERT INTO ahead VALUES(1,?,?,?,unixepoch()+?,'暖機',x'')",
+                (target.period, target.basis, target.date, minutes * 60),
+            )
+
+
+def test_fixed_groups_have_the_same_shape_as_results(store: Store, target: Awaited) -> None:
+    with pytest.raises(StoreError, match="長度和組數不符"):
+        store.add_ahead(1, target, State.COMPLETE, (A,))
+    with pytest.raises(StoreError, match="不合規則的組合"):
+        store.add_ahead(1, target, State.COMPLETE, (A, 0))
+    with pytest.raises(StoreError, match="沒有這個策略版本"):
+        store.add_ahead(2, target, State.WARMUP, ())
+    store.add_ahead(1, target, State.WARMUP, ())
+
+
+def test_only_periods_after_the_sealed_range_are_awaited(tmp_path: Path) -> None:
+    store = Store(tmp_path / "early", create=True)
+    assert store.awaited("P638") is None
+    store.add_periods("P638", [(GAP_END - 1, "2026-12-03", OUTCOME)])
+    assert store.awaited("P638") is None  # 下一期還在空窗期
+    store.add_periods("P638", [(GAP_END, "2026-12-07", OUTCOME)])
+    found = store.awaited("P638")
+    assert found and (found.period, found.date) == (GAP_END + 1, "2026-12-10")
+
+
+def test_an_older_file_only_gains_the_new_table(store: Store, tmp_path: Path) -> None:
+    path = tmp_path / "store"
+    assert not outdated(path)
+    store.db.execute("DROP TABLE ahead")
+    before = {table: rows(store, table) for table in ("period", "strategy", "version", "result")}
+    store.close()
+    assert outdated(path)
+    upgrade(path)
+    assert not outdated(path)
+    again = Store(path)
+    assert {table: rows(again, table) for table in before} == before
+    again.db.execute("DROP TABLE ahead")
+    again.db.execute("DROP TRIGGER score_fixed")  # 不是已知的舊結構，就不補
+    again.close()
+    assert not outdated(path)
+    upgrade(path)
+    with pytest.raises(StoreError, match="結構和目前的程式不同"):
+        Store(path)
 
 
 # 其他

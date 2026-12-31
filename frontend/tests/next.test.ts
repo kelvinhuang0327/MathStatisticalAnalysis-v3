@@ -38,8 +38,8 @@ const STATUS: SystemStatus = {
   database_bytes: 111e6,
   database_changed_at: '2026-12-30T15:11:00Z',
   categories: [
-    { category: 'B649', periods: 2093, last: 115000011, last_date: '2026-02-06', strategies: 409, scored: 492555, missing: 351353, next_period: 115000012 },
-    { category: 'P638', periods: 0, last: null, last_date: null, strategies: 0, scored: 0, missing: 0, next_period: null },
+    { category: 'B649', periods: 2093, last: 115000011, last_date: '2026-02-06', strategies: 409, scored: 492555, missing: 351353, next_period: 115000012, ahead: 0, waiting: 409 },
+    { category: 'P638', periods: 0, last: null, last_date: null, strategies: 0, scored: 0, missing: 0, next_period: null, ahead: 0, waiting: 0 },
   ],
   work: [{ title: '把舊正式庫轉進新資料庫', running: false }],
   backfill: { running: false, stopping: false, done: 0, total: null, problems: [], error: null },
@@ -122,7 +122,7 @@ test('補算可以開始、看進度與停止', async () => {
     return { ok: true, json: async () => answers[path] }
   })
   await start('#/status')
-  expect(app.text()).toContain('還有 351,353 筆沒有計算')
+  expect(app.text()).toContain('還有 351,353 筆沒有計算，下一期還有 409 個策略沒有事前固定。')
   const press = async (name: string) => {
     await app.findAll('button').find((button) => button.text() === name)!.trigger('click')
     await flushPromises()
@@ -145,13 +145,31 @@ test('補算可以開始、看進度與停止', async () => {
   vi.useRealTimers()
 })
 
+test('全部算過、只剩下一期還沒固定時，仍然可以補算', async () => {
+  const [first, second] = STATUS.categories as [SystemStatus['categories'][0], SystemStatus['categories'][0]]
+  const button = () => app.findAll('button').find((item) => item.text() === '補算')!
+  answers['/api/status'] = { ...STATUS, categories: [{ ...first, missing: 0 }, second] }
+  await start('#/status')
+  expect(button().attributes('disabled')).toBeUndefined()
+  expect(app.text()).not.toContain('筆沒有計算')
+  app.unmount()
+  answers['/api/status'] = {
+    ...STATUS, categories: [{ ...first, missing: 0, ahead: 409, waiting: 0 }, second],
+  }
+  await start('#/status')
+  expect(button().attributes('disabled')).toBeDefined()
+  expect(app.text()).toContain('每一期都算過了')
+  const cells = app.findAll('tbody tr')[0]!.findAll('td').map((cell) => cell.text())
+  expect(cells.slice(-2)).toEqual(['115000012', '409'])
+})
+
 test('沒有補算的策略會列出原因', async () => {
   answers['/api/status'] = {
     ...STATUS,
     backfill: { ...STATUS.backfill, done: 5, total: 9, problems: ['B649 x：重算的結果和存好的不同，沒有補算'] },
   }
   await start('#/status')
-  expect(app.text()).toContain('有 1 個策略沒有補算')
+  expect(app.text()).toContain('有 1 個問題')
   expect(app.text()).toContain('重算的結果和存好的不同')
 })
 

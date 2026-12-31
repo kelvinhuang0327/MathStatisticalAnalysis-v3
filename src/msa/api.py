@@ -40,10 +40,11 @@ from msa.answers import (
     WindowResult,
     WorkStatus,
 )
-from msa.backfill import BackfillError, Runner, missing
+from msa.backfill import BackfillError, Runner, ahead, missing
 from msa.groups import unpack
 from msa.intake import MANUAL, Conflict, Found, Intake, IntakeError, Updated, check
 from msa.naming import title
+from msa.periods import following
 from msa.places import DATABASE, WORK, work_states
 from msa.ranking import RankingError, Row, Window, measure, rank
 from msa.store import Store, StoreError
@@ -122,10 +123,12 @@ def _category_status(store: Store, category: str) -> CategoryStatus:
         "ON v.strategy=s.id LEFT JOIN score c ON c.version=v.id WHERE v.active=1 AND s.category=?",
         (category,),
     ).fetchone()
+    fixed = ahead(store, category)
     return CategoryStatus(
         category=category, periods=periods, last=last, last_date=day,
         strategies=strategies, scored=scored, missing=missing(store, category),
-        next_period=last + 1 if last else None,
+        next_period=following(category, last, day)[0] if last else None,
+        ahead=fixed.fixed if fixed else 0, waiting=fixed.waiting if fixed else 0,
     )  # fmt: skip
 
 

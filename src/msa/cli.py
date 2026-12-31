@@ -7,21 +7,22 @@ import sys
 import threading
 import time
 import webbrowser
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import closing
 from pathlib import Path
 
 import uvicorn
 
-from msa import CATEGORIES
+from msa import CATEGORIES, places
 from msa.api import create_app
-from msa.backfill import BackfillError, Progress, backfill
+from msa.backfill import BackfillError, Progress, ahead, backfill
 from msa.frontend import FrontendError, ensure_built
 from msa.intake import Intake, IntakeError
 from msa.legacy import forecasts
 from msa.legacy.baseline import BaselineError
 from msa.legacy.migrate import MigrationError, migrate
 from msa.places import ROOT, PlaceError
-from msa.store import StoreError
+from msa.store import Store, StoreError, outdated, upgrade
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8630
@@ -50,8 +51,9 @@ def run(port: int, open_browser: bool) -> int:
         print(f"連接埠 {port} 已被使用。請改用其他號碼，例如 --port {port + 1}", file=sys.stderr)
         return 1
     try:
+        prepare()
         dist = ensure_built(ROOT / "frontend")
-    except FrontendError as error:
+    except (PlaceError, StoreError, FrontendError) as error:
         print(error, file=sys.stderr)
         return 1
 
@@ -89,6 +91,7 @@ def convert(source: Path) -> int:
 def update() -> int:
     """取得新的期次，再補算。適合排程執行：有需要選擇的內容時，結束代碼不是 0。"""
     try:
+        prepare()
         found = Intake().update()
     except (PlaceError, IntakeError, StoreError) as error:
         print(error, file=sys.stderr)
@@ -118,6 +121,7 @@ def fill() -> int:
             )
 
     try:
+        prepare()
         finished = backfill(CATEGORIES, show)
     except (PlaceError, BackfillError, StoreError) as error:
         print(error, file=sys.stderr)
@@ -128,7 +132,28 @@ def fill() -> int:
     for problem in finished.problems:
         print(problem, file=sys.stderr)
     print("沒有缺少的期數。" if not finished.total else "補算完成。")
+    for line in _ahead_lines():
+        print(line)
     return 1 if finished.problems else 0
+
+
+def _ahead_lines() -> Iterator[str]:
+    with closing(Store(places.DATABASE, read_only=True)) as store:
+        for category in CATEGORIES:
+            if found := ahead(store, category):
+                late = "" if found.target.open else "，已過截止時間"
+                yield (
+                    f"下一期 {category} {found.target.period}（{found.target.date}）："
+                    f"{found.fixed} / {found.strategies} 個策略已事前固定{late}"
+                )
+
+
+def prepare() -> None:
+    """舊的資料庫先補上後來新增的表。和補算、更新期次共用同一把鎖。"""
+    if places.DATABASE.is_file() and outdated(places.DATABASE):
+        with places.working("backfill"):
+            upgrade(places.DATABASE)
+        print("資料庫已補上「事前固定」的表，原有內容沒有改變。")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

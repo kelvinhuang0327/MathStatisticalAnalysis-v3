@@ -5,24 +5,26 @@
 2. 組合資料的長度和組數不符。
 3. 期號不存在，或計分用的規則不是那一期的規則。
 4. 保留期與空窗期的組合或成績。
-第 5 道（缺期不給名次）在 msa.ranking。
+5. 事前固定的組合：這一期已經有結果、過了截止時間、沒有用到最新的期次，或事後修改。
+缺期不給名次的規則在 msa.ranking。
 """
 
 import hashlib
 import json
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
 from msa import CATEGORIES
 from msa.chance import OUTCOMES
 from msa.groups import is_valid, unpack
-from msa.periods import BOUNDARIES, Phase
+from msa.periods import BOUNDARIES, CUTOFF, Phase, closes_at, following, phase
 from msa.rules import B649_WIDENED_AT, RULES, Groups
 
 
@@ -58,6 +60,7 @@ _PHASE = " ".join(
 )
 _FIRST = " OR ".join(f"(category='{c}' AND period>={b.first})" for c, b in BOUNDARIES.items())
 _RULE = f"WHEN category='B649' AND period>={B649_WIDENED_AT} THEN 'B649-2' ELSE category||'-1'"
+_GAP_END = " ".join(f"WHEN '{category}' THEN {b.gap_end}" for category, b in BOUNDARIES.items())
 _TOTAL = " ".join(f"WHEN '{rule}' THEN {OUTCOMES[r.category]}" for rule, r in RULES.items())
 
 SCHEMA = {
@@ -172,6 +175,82 @@ END""",
   SELECT RAISE(ABORT,'成績不能覆蓋');
 END""",
 }
+# 事前固定的組合。basis 是當時最後一期的指紋，而每期的指紋都接著前一期算，
+# 所以能證明用的是哪些資料。更正期次後指紋會變，就另外存一筆，原本的保留。
+_AHEAD = {
+    "ahead": f"""CREATE TABLE ahead(
+  version INTEGER NOT NULL REFERENCES version(id),
+  period INTEGER NOT NULL,
+  basis TEXT NOT NULL,
+  date TEXT NOT NULL,
+  made INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ({_listed(State)})),
+  groups BLOB NOT NULL,
+  PRIMARY KEY(version,period,basis)
+) STRICT, WITHOUT ROWID""",
+    "ahead_checked": f"""CREATE TRIGGER ahead_checked BEFORE INSERT ON ahead BEGIN
+  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM version WHERE id=NEW.version)
+    THEN RAISE(ABORT,'沒有這個策略版本') END;
+  SELECT CASE WHEN NEW.period<=(SELECT CASE s.category {_GAP_END} END
+      FROM version v JOIN strategy s ON s.id=v.strategy WHERE v.id=NEW.version)
+    THEN RAISE(ABORT,'只有切換後的期次可以事前固定') END;
+  SELECT CASE WHEN (SELECT p.fingerprint=NEW.basis AND p.period<NEW.period FROM period p
+      WHERE p.category=(SELECT s.category FROM version v JOIN strategy s ON s.id=v.strategy
+        WHERE v.id=NEW.version) ORDER BY p.period DESC LIMIT 1) IS NOT 1
+    THEN RAISE(ABORT,'這一期已經有結果，或沒有用到最新的期次') END;
+  SELECT CASE WHEN abs(NEW.made-unixepoch())>60
+      OR (NEW.made<unixepoch(NEW.date||'{CUTOFF}')) IS NOT 1
+    THEN RAISE(ABORT,'已經過了截止時間，不能算是事前固定') END;
+  SELECT CASE WHEN length(NEW.groups)<>CASE WHEN NEW.state='{State.COMPLETE}' THEN
+      8*(SELECT s.groups FROM version v JOIN strategy s ON s.id=v.strategy WHERE v.id=NEW.version)
+      ELSE 0 END
+    THEN RAISE(ABORT,'組合資料的長度和組數不符') END;
+  SELECT CASE WHEN EXISTS(SELECT 1 FROM ahead
+      WHERE version=NEW.version AND period=NEW.period AND basis=NEW.basis)
+    THEN CASE WHEN EXISTS(SELECT 1 FROM ahead WHERE version=NEW.version AND period=NEW.period
+      AND basis=NEW.basis AND state=NEW.state AND groups=NEW.groups)
+      THEN RAISE(IGNORE) ELSE RAISE(ABORT,'同一版本同一期已經固定了不同的組合') END END;
+END""",
+    "ahead_fixed": """CREATE TRIGGER ahead_fixed BEFORE UPDATE ON ahead BEGIN
+  SELECT RAISE(ABORT,'事前固定的組合不能修改');
+END""",
+    "ahead_kept": """CREATE TRIGGER ahead_kept BEFORE DELETE ON ahead BEGIN
+  SELECT RAISE(ABORT,'事前固定的組合不能刪除');
+END""",
+}
+_BEFORE_AHEAD = dict(SCHEMA)
+SCHEMA |= _AHEAD
+
+SAME_BASIS = (
+    "a.version=r.version AND a.period=r.period AND a.basis=(SELECT q.fingerprint FROM period q "
+    "WHERE q.category=p.category AND q.period<p.period ORDER BY q.period DESC LIMIT 1)"
+)
+"""ahead a 和 result r、period p 是同一版本、同一期，而且用了完全相同的資料。"""
+FIXED_AHEAD = (
+    f"EXISTS(SELECT 1 FROM ahead a WHERE {SAME_BASIS} AND a.state=r.state AND a.groups=r.groups "
+    f"AND a.made<unixepoch(p.date||'{CUTOFF}'))"
+)
+"""這一筆結果是不是事前就固定的。預定日期可能推錯，所以這裡用實際日期再檢查一次。"""
+
+
+class Awaited(NamedTuple):
+    """下一期，以及算它的組合時用到的最後一期。"""
+
+    category: str
+    period: int
+    date: str  # 預定日期
+    basis: str  # 目前最後一期的指紋
+
+    @property
+    def open(self) -> bool:
+        """還沒過截止時間，現在固定的組合才算事前。"""
+        return datetime.now(UTC) < closes_at(self.date)
+
+
+def _check(category: str, period: int, groups: Iterable[int]) -> None:
+    for group in groups:
+        if not is_valid(category, group):
+            raise StoreError(f"第 {period} 期有不合規則的組合：{unpack(group)}")
 
 
 def encode(groups: Sequence[int]) -> bytes:
@@ -188,6 +267,33 @@ def _digest(*parts: object) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def _structure(db: sqlite3.Connection) -> dict[str, str]:
+    return dict(db.execute("SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL"))
+
+
+def outdated(path: Path) -> bool:
+    """是不是還沒有「事前固定」那張表的舊檔案。"""
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        try:
+            return _structure(db) == _BEFORE_AHEAD
+        except sqlite3.Error as error:
+            raise StoreError(f"資料庫無法讀取：{error}") from error
+
+
+def upgrade(path: Path) -> None:
+    """替舊檔案補上後來新增的表。只新增，既有的表與內容都不動。"""
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)) as db:
+        db.isolation_level = None
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            if _structure(db) == _BEFORE_AHEAD:
+                for statement in _AHEAD.values():
+                    db.execute(statement)
+            db.execute("COMMIT")
+        except sqlite3.Error as error:
+            raise StoreError(f"資料庫沒有補上新的表：{error}") from error
+
+
 class Store:
     def __init__(self, path: Path, *, create: bool = False, read_only: bool = False) -> None:
         """平常只開啟既有的檔案；create 只建立新檔，不會動到已經存在的檔案。"""
@@ -201,8 +307,7 @@ class Store:
             with self.writing():
                 for statement in SCHEMA.values():
                     self.db.execute(statement)
-        found = dict(self.db.execute("SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL"))
-        if found != SCHEMA:
+        if _structure(self.db) != SCHEMA:
             self.db.close()
             raise StoreError("資料庫的結構和目前的程式不同，先停下來確認")
 
@@ -336,14 +441,11 @@ class Store:
         ).fetchone()
         if not found:
             raise StoreError("沒有這個策略版本")
-        category = found[0]
         checked: set[int] = set()
         with self.writing():
             for period, state, groups in results:
-                for group in set(groups) - checked:
-                    if not is_valid(category, group):
-                        raise StoreError(f"第 {period} 期有不合規則的組合：{unpack(group)}")
-                    checked.add(group)
+                _check(found[0], period, set(groups) - checked)
+                checked.update(groups)
                 self.db.execute(
                     "INSERT INTO result VALUES(?,?,?,?)", (version, period, state, encode(groups))
                 )
@@ -354,3 +456,26 @@ class Store:
                 "INSERT INTO score VALUES(?,?,?,?,?)",
                 ((version, p, rule, int(success), ways) for p, rule, success, ways in scores),
             )
+
+    def add_ahead(self, version: int, target: Awaited, state: State, groups: Sequence[int]) -> None:
+        """固定下一期的組合。時間由資料庫填，之後不能修改或刪除。"""
+        with self.writing():
+            _check(target.category, target.period, groups)
+            self.db.execute(
+                "INSERT INTO ahead VALUES(?,?,?,?,unixepoch(),?,?)",
+                (version, target.period, target.basis, target.date, state, encode(groups)),
+            )
+
+    def awaited(self, category: str) -> Awaited | None:
+        """還沒有實際結果的下一期。不在切換後，或還沒有任何期次時是空的。"""
+        last = self.db.execute(
+            "SELECT period,date,fingerprint FROM period WHERE category=? "
+            "ORDER BY period DESC LIMIT 1",
+            (category,),
+        ).fetchone()
+        if not last:
+            return None
+        period, day = following(category, *last[:2])
+        if phase(category, period) != Phase.AFTER:
+            return None
+        return Awaited(category, period, day, last[2])

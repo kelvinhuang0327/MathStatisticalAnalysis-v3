@@ -2,6 +2,7 @@
 
 隨時可以中斷。寫進去的每一批都是完整的，重新執行只會算還缺的。
 保留期與空窗期不算；排在切換後的期次，策略可以看到更早的全部期次。
+還沒有實際結果的下一期也一起算，存成事前固定的組合，不計分。
 """
 
 import os
@@ -23,7 +24,7 @@ from msa import CATEGORIES, places
 from msa.groups import unpack
 from msa.periods import SEALED
 from msa.scoring import KnownShapes, score_periods
-from msa.store import Result, Score, State, Store, StoreError, decode
+from msa.store import SAME_BASIS, Awaited, Result, Score, State, Store, StoreError, decode
 from msa.strategies import LAYOUT, SOURCE_ORDER, Strategy, find, pick_all
 from msa.strategies.base import Draw, InsufficientHistory, NoGroups, Target
 from msa.strategies.catalog import ADDED
@@ -44,7 +45,7 @@ class Member(NamedTuple):
     version: int
     name: str
     groups: int
-    missing: frozenset[int]
+    missing: frozenset[int]  # 可能包含還沒有實際結果的下一期
     stored: Result | None  # 最後一筆存好的結果，用來確認程式仍然算得出一樣的組合
 
 
@@ -60,6 +61,7 @@ class Computed(NamedTuple):
     results: dict[int, list[Result]]
     scores: dict[int, list[Score]]
     problems: list[str]
+    ahead: tuple[Awaited, dict[int, Result]] | None  # 下一期，以及每個版本的組合
 
 
 class Progress(NamedTuple):
@@ -107,7 +109,40 @@ def missing(store: Store, category: str) -> int:
     return int(expected - stored)
 
 
+class Ahead(NamedTuple):
+    """下一期的組合固定了沒有。"""
+
+    target: Awaited
+    fixed: int
+    strategies: int
+
+    @property
+    def waiting(self) -> int:
+        """現在還來得及固定的有幾個。"""
+        return self.strategies - self.fixed if self.target.open else 0
+
+
+def ahead(store: Store, category: str) -> Ahead | None:
+    target = store.awaited(category)
+    if not target:
+        return None
+    strategies, fixed = store.db.execute(
+        "SELECT count(*),count(a.version) FROM strategy s JOIN version v ON v.strategy=s.id"
+        " LEFT JOIN ahead a ON a.version=v.id AND a.period=? AND a.basis=?"
+        " WHERE v.active=1 AND s.category=?",
+        (target.period, target.basis, category),
+    ).fetchone()
+    return Ahead(target, fixed, strategies + len(unregistered(store, category)))
+
+
 def _members(store: Store, category: str) -> Iterator[Member]:
+    target = store.awaited(category)
+    fixed: set[int] = set()
+    if target:
+        rows = store.db.execute(
+            "SELECT version FROM ahead WHERE period=? AND basis=?", (target.period, target.basis)
+        )
+        fixed = {version for (version,) in rows}
     wanted = {
         period
         for (period,) in store.db.execute(
@@ -122,6 +157,8 @@ def _members(store: Store, category: str) -> Iterator[Member]:
     for version, name, groups in active:
         have = store.db.execute("SELECT period FROM result WHERE version=?", (version,))
         absent = wanted - {period for (period,) in have}
+        if target and target.open and version not in fixed:
+            absent.add(target.period)
         if not absent:
             continue
         last = store.db.execute(
@@ -161,7 +198,7 @@ def plan(store: Store, category: str) -> tuple[list[Piece], list[str]]:
                     chosen,
                 )
             )
-    pieces.sort(key=lambda piece: -piece.periods[-1])  # 最新的期次先算
+    pieces.sort(key=lambda piece: -piece.periods[-1])  # 最新的先算，下一期才趕得上截止時間
     return pieces, problems
 
 
@@ -176,8 +213,11 @@ class History:
         self.draws = tuple(Draw(str(p), day, *unpack(outcome)) for p, day, _, outcome in rows)
         self.place = {row[0]: index for index, row in enumerate(rows)}
         self.outcomes = {period: (rule, outcome) for period, _, rule, outcome in rows}
+        self.awaited = store.awaited(category)
 
     def before(self, period: int) -> tuple[tuple[Draw, ...], Target]:
+        if self.awaited and period == self.awaited.period:
+            return self.draws, Target(str(period), self.awaited.date)
         index = self.place[period]
         return self.draws[:index], Target(self.draws[index].draw, self.draws[index].date)
 
@@ -224,17 +264,22 @@ def compute(
                 continue
         trusted.append(member)
     results: dict[int, list[Result]] = defaultdict(list)
+    fixed: dict[int, Result] = {}
     for period in piece.periods:
         if stopped():
             break
         members = [member for member in trusted if period in member.missing]
         for member, result in _results(history, piece.category, members, period):
-            results[member.version].append(result)
+            if period in history.outcomes:
+                results[member.version].append(result)
+            else:
+                fixed[member.version] = result
     scores = {}
     for version, rows in results.items():
         played = [(period, groups) for period, state, groups in rows if state is State.COMPLETE]
         scores[version] = score_periods(history.outcomes, played, known) if played else []
-    return Computed(dict(results), scores, problems)
+    target = history.awaited
+    return Computed(dict(results), scores, problems, (target, fixed) if target and fixed else None)
 
 
 _worker_store: Store
@@ -258,12 +303,39 @@ def _compute_in_worker(piece: Piece) -> Computed:
     return compute(history, piece, _worker_known, _worker_stop.is_set)
 
 
-def _write(store: Store, computed: Computed) -> int:
+def _write(store: Store, computed: Computed) -> tuple[int, list[str]]:
+    """寫入一份，回傳（幾筆、要告訴使用者的問題）。"""
+    count = sum(map(len, computed.results.values()))
+    problems = []
     with store.writing():
         for version, results in computed.results.items():
             store.add_results(version, results)
             store.add_scores(version, computed.scores[version])
-    return sum(map(len, computed.results.values()))
+            problems += _differences(store, version, min(result[0] for result in results))
+        if computed.ahead:
+            target, fixed = computed.ahead
+            count += len(fixed)
+            if target.open:
+                for version, (_, state, groups) in fixed.items():
+                    store.add_ahead(version, target, state, groups)
+            else:
+                problems.append(
+                    f"{target.category} 第 {target.period} 期過了截止時間，沒有全部固定"
+                )
+    return count, problems
+
+
+def _differences(store: Store, version: int, since: int) -> list[str]:
+    """用同樣的資料，事後重算卻和事前固定的不同：程式不穩定或被改過，要停下來查。"""
+    rows = store.db.execute(
+        "SELECT s.category,s.name,r.period FROM result r JOIN version v ON v.id=r.version"
+        " JOIN strategy s ON s.id=v.strategy"
+        " JOIN period p ON p.category=s.category AND p.period=r.period"
+        f" JOIN ahead a ON {SAME_BASIS}"
+        " WHERE r.version=? AND r.period>=? AND (a.state<>r.state OR a.groups<>r.groups)",
+        (version, since),
+    )
+    return [f"{c} {name}：第 {period} 期重算的組合和事前固定的不同" for c, name, period in rows]
 
 
 def backfill(
@@ -303,8 +375,9 @@ def _run(
     report(progress)
     with closing(_computed(pieces, stop)) as finished:
         for computed in finished:
-            done += _write(store, computed)
-            problems += [each for each in computed.problems if each not in problems]
+            count, found = _write(store, computed)
+            done += count
+            problems += [each for each in computed.problems + found if each not in problems]
             progress = Progress(done, total, tuple(problems))
             report(progress)
     return progress
