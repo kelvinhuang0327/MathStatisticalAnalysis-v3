@@ -56,6 +56,9 @@ const STATUS: SystemStatus = {
   free_bytes: 1.2e9,
   database_bytes: 111e6,
   database_changed_at: '2026-12-30T15:11:00Z',
+  backup: null,
+  backup_unavailable: false,
+  parallel_day: 1,
   categories: [
     { category: 'B649', periods: 2093, last: 115000011, last_date: '2026-02-06', strategies: 409, scored: 492555, missing: 351353, next_period: 115000012, ahead: 0, waiting: 409 },
     { category: 'P638', periods: 0, last: null, last_date: null, strategies: 0, scored: 0, missing: 0, next_period: null, ahead: 0, waiting: 0 },

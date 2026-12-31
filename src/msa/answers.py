@@ -243,11 +243,20 @@ class WorkStatus(BaseModel):
     running: bool
 
 
+class BackupStatus(BaseModel):
+    time: datetime
+    size: int
+    overdue: bool
+
+
 class SystemStatus(BaseModel):
     version: str
     free_bytes: int
     database_bytes: int
     database_changed_at: datetime
+    backup: BackupStatus | None
+    backup_unavailable: bool
+    parallel_day: int
     categories: list[CategoryStatus]
     work: list[WorkStatus]
     backfill: BackfillStatus

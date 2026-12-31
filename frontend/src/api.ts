@@ -169,6 +169,9 @@ export interface SystemStatus {
   free_bytes: number
   database_bytes: number
   database_changed_at: string
+  backup: { time: string; size: number; overdue: boolean } | null
+  backup_unavailable: boolean
+  parallel_day: number
   categories: {
     category: string
     periods: number
