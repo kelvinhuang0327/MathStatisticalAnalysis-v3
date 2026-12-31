@@ -300,8 +300,8 @@ def plan(
         rows = store.db.execute(
             "SELECT s.code, s.name, a.groups "
             "FROM ahead a JOIN version v ON v.id=a.version JOIN strategy s ON s.id=v.strategy "
-            "WHERE s.category=? AND v.active=1 AND a.period=? AND a.basis=? "
-            "AND a.state=? AND s.groups=? AND a.verified=1",
+            "WHERE s.category=? AND v.active=1 AND a.period=? AND a.basis=? AND a.verified=1 "
+            "AND a.state=? AND s.groups=?",
             (category, awaited.period, awaited.basis, State.COMPLETE, selected),
         ).fetchall()
         grouped: dict[bytes, list[StrategyEntry]] = {}

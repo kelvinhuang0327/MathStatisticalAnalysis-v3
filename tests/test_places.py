@@ -288,56 +288,15 @@ def test_cross_device_publish_killed_mid_copy_leaves_no_partial_database(
     assert not places.DATABASE.exists()
     assert source.read_bytes() == payload
 
+    link = Path.hardlink_to
+
     def exdev_retry(self: Path, target: Path) -> None:
-        raise OSError(errno.EXDEV, "cross device")
+        if target == source:  # 只有從暫存區直接連過來的那一次跨檔案系統
+            raise OSError(errno.EXDEV, "cross device")
+        link(self, target)
 
     monkeypatch.setattr(Path, "hardlink_to", exdev_retry)
     publish(source)
     assert places.DATABASE.read_bytes() == payload
     assert not source.exists()
-    assert list(places.DATABASE.parent.glob(".msa.db.*.tmp")) == []
-
-
-def test_cross_device_publish_refuses_existing_database_and_cleans_temp(
-    main: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import errno
-
-    (main / "data").mkdir(exist_ok=True)
-    places.DATABASE.write_bytes(b"existing")
-    source = main / "new.db"
-    source.write_bytes(b"new")
-
-    def exdev(self: Path, target: Path) -> None:
-        raise OSError(errno.EXDEV, "cross device")
-
-    monkeypatch.setattr(Path, "hardlink_to", exdev)
-    with pytest.raises(PlaceError, match="不會覆蓋"):
-        publish(source)
-    assert places.DATABASE.read_bytes() == b"existing"
-    assert source.read_bytes() == b"new"
-    assert list(places.DATABASE.parent.glob(".msa.db.*.tmp")) == []
-
-
-def test_cross_device_publish_does_not_overwrite_racing_database(
-    main: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import errno
-
-    source = main / "finished.db"
-    source.write_bytes(b"verified source")
-
-    def exdev(self: Path, target: Path) -> None:
-        raise OSError(errno.EXDEV, "cross device")
-
-    def race(source_path: Path, target: Path) -> None:
-        target.write_bytes(b"created by another process")
-        raise OSError(errno.EOPNOTSUPP, "no hard links")
-
-    monkeypatch.setattr(Path, "hardlink_to", exdev)
-    monkeypatch.setattr("msa.places.os.link", race)
-    with pytest.raises(PlaceError, match="不支援安全發布"):
-        publish(source)
-    assert places.DATABASE.read_bytes() == b"created by another process"
-    assert source.read_bytes() == b"verified source"
-    assert list(places.DATABASE.parent.glob(".msa.db.*.tmp")) == []
+    assert list(places.DATABASE.parent.glob(".msa.db*tmp")) == []

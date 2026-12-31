@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from msa import store as sm
 from msa.groups import pack, pack_outcome
-from msa.periods import BOUNDARIES
+from msa.periods import BOUNDARIES, closes_at
 from msa.scoring import score_version
 from msa.store import SCHEMA, Awaited, State, Store, StoreError, encode, outdated, upgrade
 
@@ -207,9 +208,8 @@ def test_groups_can_be_fixed_once_for_the_next_period(store: Store, target: Awai
     for sql in (
         "UPDATE ahead SET made=made-9",
         "DELETE FROM ahead",
-        f"INSERT OR REPLACE INTO ahead(version,period,basis,date,made,state,groups,verified) "
-        f"SELECT version,period,basis,date,made,state,x'{encode((A, A)).hex()}',verified "
-        "FROM ahead",
+        f"INSERT OR REPLACE INTO ahead SELECT version,period,basis,date,made,state,"
+        f"x'{encode((A, A)).hex()}',verified FROM ahead",
     ):
         with pytest.raises(sqlite3.IntegrityError, match="事前固定的組合不能|已經固定了不同"):
             store.db.execute(sql)
@@ -238,8 +238,7 @@ def test_the_time_cannot_be_made_up(store: Store, target: Awaited) -> None:
     for minutes in (-10, 10):
         with pytest.raises(sqlite3.IntegrityError, match="過了截止時間"):
             store.db.execute(
-                "INSERT INTO ahead(version,period,basis,date,made,state,groups,verified) "
-                "VALUES(1,?,?,?,unixepoch()+?,'暖機',x'',0)",
+                "INSERT INTO ahead VALUES(1,?,?,?,unixepoch()+?,'暖機',x'',0)",
                 (target.period, target.basis, target.date, minutes * 60),
             )
 
@@ -264,24 +263,22 @@ def test_only_periods_after_the_sealed_range_are_awaited(tmp_path: Path) -> None
     assert found and (found.period, found.date) == (GAP_END + 1, "2026-12-10")
 
 
-def test_an_older_file_only_gains_the_new_table(store: Store, tmp_path: Path) -> None:
-    from msa import store as sm
-
+@pytest.mark.parametrize("had_ahead", [False, True])
+def test_an_older_file_only_gains_the_new_table(
+    store: Store, tmp_path: Path, had_ahead: bool
+) -> None:
     path = tmp_path / "store"
     assert not outdated(path)
     target = store.awaited("P638")
     assert target is not None
-    store.add_ahead(1, target._replace(date="2027-01-01"), State.WARMUP, ())
-    before_ahead = [row[:7] for row in rows(store, "ahead")]
-    for name in ("ahead_checked", "ahead_fixed", "ahead_kept"):
-        store.db.execute(f"DROP TRIGGER {name}")
-    store.db.execute("DROP TABLE ahead")
-    store.db.execute("DROP TABLE clock_guard")
-    store.db.execute("DROP TABLE pending_conflict")
-    for statement in sm._AHEAD_LEGACY.values():
-        store.db.execute(statement)
-    for row in before_ahead:
-        store.db.execute("INSERT INTO ahead VALUES(?,?,?,?,?,?,?)", row)
+    store.add_ahead(1, target._replace(date="2099-01-01"), State.WARMUP, ())
+    fixed = [row[:7] for row in rows(store, "ahead")]
+    for table in ("ahead", "clock_guard", "pending_conflict"):
+        store.db.execute(f"DROP TABLE {table}")
+    if had_ahead:  # 目前正式庫的樣子：有事前固定，但沒有 verified 欄
+        for statement in sm._AHEAD_V1.values():
+            store.db.execute(statement)
+        store.db.execute("INSERT INTO ahead VALUES(?,?,?,?,?,?,?)", fixed[0])
     before = {table: rows(store, table) for table in ("period", "strategy", "version", "result")}
     store.close()
     assert outdated(path)
@@ -289,8 +286,7 @@ def test_an_older_file_only_gains_the_new_table(store: Store, tmp_path: Path) ->
     assert not outdated(path)
     again = Store(path)
     assert {table: rows(again, table) for table in before} == before
-    assert [row[:7] for row in rows(again, "ahead")] == before_ahead
-    assert again.db.execute("SELECT DISTINCT verified FROM ahead").fetchall() == [(0,)]
+    assert rows(again, "ahead") == ([(*fixed[0], 1)] if had_ahead else [])  # 原本的照樣算數
     again.db.execute("DROP TABLE ahead")
     again.db.execute("DROP TRIGGER score_fixed")  # 不是已知的舊結構，就不補
     again.close()
@@ -385,254 +381,49 @@ def test_creating_never_replaces_a_file_and_opening_checks_the_structure(
         Store(tmp_path / "store")
 
 
-def test_clock_rollback_refuses_ahead_without_changing_schema(
-    store: Store, target: Awaited, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from datetime import UTC, datetime
-
-    from msa import store as sm
-
-    before_schema = dict(
-        store.db.execute("SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL")
-    )
-    assert before_schema == SCHEMA
-
-    store.add_ahead(1, target, State.COMPLETE, (A, B))
-    recorded = store.recorded_time()
-    assert recorded is not None
-
-    class FakeDateTime(datetime):
-        current = datetime.fromtimestamp(recorded - 60, tz=UTC)
-
+def clock(monkeypatch: pytest.MonkeyPatch, moment: datetime) -> None:
+    class Fake(datetime):
         @classmethod
         def now(cls, tz: object = None) -> datetime:
-            return cls.current
+            return moment
 
-    monkeypatch.setattr(sm, "datetime", FakeDateTime)
+    monkeypatch.setattr(sm, "datetime", Fake)
+
+
+def test_only_a_clock_that_goes_back_refuses_ahead(
+    store: Store, target: Awaited, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    store.remember_time()
+    clock(monkeypatch, now + timedelta(days=3))  # 隔幾天、重新開機或睡眠醒來
+    assert not store.clock_behind()
+    store.remember_time()
+    clock(monkeypatch, now)
     assert store.clock_behind()
     with pytest.raises(StoreError, match="電腦時間早於資料庫已記錄的時間"):
         store.add_ahead(1, target, State.COMPLETE, (A, B))
-    assert len(rows(store, "ahead")) == 1
-    after_schema = dict(
-        store.db.execute("SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL")
-    )
-    assert after_schema == SCHEMA
-
-
-def test_changed_boot_identity_fails_closed_even_when_wall_is_above_watermark(
-    store: Store, target: Awaited, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from datetime import UTC, datetime
-
-    from msa import store as sm
-
-    wall = int(datetime.now(UTC).timestamp())
-    old_continuous = 300_000_000_000
-    watermark = wall - 120
-
-    class FakeDateTime(datetime):
-        @classmethod
-        def now(cls, tz: object = None) -> datetime:
-            return datetime.fromtimestamp(wall, tz=UTC)
-
-    monkeypatch.setattr(sm, "datetime", FakeDateTime)
-    monkeypatch.setattr(sm, "_boot_id", lambda: "new-boot")
-    monkeypatch.setattr(sm, "_continuous_ns", lambda: 1_000_000)
-    store.db.execute(
-        "INSERT INTO clock_guard(singleton,max_wall,boot_id,continuous_ns) VALUES(1,?,?,?)",
-        (watermark, "previous-boot", old_continuous),
-    )
-
-    assert wall > watermark
-    assert target.open  # 截止日在明天，wall 仍在有效期限內。
-    assert store.clock_behind()
-    with pytest.raises(StoreError, match="重開機後的連續時鐘無法驗證"):
-        store.add_ahead(1, target, State.COMPLETE, (A, B))
     assert rows(store, "ahead") == []
 
 
-def test_suspend_aware_clock_rejects_unobserved_sleep_and_rollback(
+def test_fixed_only_counts_when_committed_before_the_cutoff(
     store: Store, target: Awaited, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from msa import store as sm
-
-    wall = int(datetime.now(UTC).timestamp())
-    continuous = 100_000_000_000
-    monkeypatch.setattr(sm, "_boot_id", lambda: "synthetic-boot")
-    monkeypatch.setattr(sm, "_continuous_ns", lambda: continuous)
-    store.db.execute(
-        "INSERT INTO clock_guard(singleton,max_wall,boot_id,continuous_ns) VALUES(1,?,?,?)",
-        (wall - 120, "synthetic-boot", continuous),
-    )
-
-    # The wall clock advanced normally by two minutes; the next two minutes pass
-    # on the sleep-aware clock while wall time rolls back to the previous value.
-    continuous += 120_000_000_000
-    assert not store.clock_behind()
-    continuous += 120_000_000_000
-    assert store.clock_behind()
-    with pytest.raises(StoreError, match="早於資料庫已記錄的時間"):
-        store.add_ahead(1, target, State.COMPLETE, (A, B))
-    assert rows(store, "ahead") == []
-
-
-def test_unknown_suspend_clock_fails_closed(
-    store: Store, target: Awaited, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from msa import store as sm
-
-    monkeypatch.setattr(sm, "_boot_id", lambda: None)
-    monkeypatch.setattr(sm, "_continuous_ns", lambda: None)
-    assert store.clock_behind()
-    with pytest.raises(StoreError, match="早於資料庫已記錄的時間"):
-        store.add_ahead(1, target, State.COMPLETE, (A, B))
-
-
-def test_candidate_ahead_is_not_verified_when_commit_crosses_cutoff(
-    store: Store, target: Awaited, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from msa import store as sm
-
-    base_continuous = 300_000_000_000
-    monkeypatch.setattr(sm, "_boot_id", lambda: "synthetic-boot")
-    monotonic = {"value": base_continuous}
-    monkeypatch.setattr(sm, "_continuous_ns", lambda: monotonic["value"])
-    assert not store.clock_behind()
-
-    with store.writing():
-        store.add_results(1, [(END - 1, State.COMPLETE, (A, B))])
-        score_version(store, 1)
-    old_results = rows(store, "result")
-    old_scores = rows(store, "score")
-
-    original_check = Store._check_pending_ahead
-
-    class AfterCutoff(datetime):
-        @classmethod
-        def now(cls, tz: object = None) -> datetime:
-            from msa.periods import closes_at
-
-            return closes_at(target.date) + timedelta(seconds=1)
-
-    def after_final_check(self: Store) -> None:
-        original_check(self)
-        if self._pending_ahead:
-            monkeypatch.setattr(sm, "datetime", AfterCutoff)
-            monotonic["value"] += 5 * 24 * 60 * 60 * 1_000_000_000
-
-    monkeypatch.setattr(Store, "_check_pending_ahead", after_final_check)
-    # A commit can be delayed after its last in-transaction check. The committed
-    # row remains a candidate, and the post-commit verifier must reject it.
     with store.writing():
         store.add_ahead(1, target, State.COMPLETE, (A, B))
-    assert store.verify_ahead(1, target) is False
-    assert rows(store, "result") == old_results
-    assert rows(store, "score") == old_scores
+    with monkeypatch.context() as late:  # 提交前睡著，醒來已經過了截止
+        clock(late, closes_at(target.date) + timedelta(seconds=1))
+        assert not store.verify_ahead(target)
     assert store.db.execute("SELECT verified FROM ahead").fetchall() == [(0,)]
+    assert store.verify_ahead(target)
+    assert store.db.execute("SELECT verified FROM ahead").fetchall() == [(1,)]
 
 
-def test_reader_held_commit_crossing_cutoff_leaves_candidate_unverified(
-    store: Store, target: Awaited, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import threading
-    import time
-    from datetime import timezone
-
-    from msa import periods
-
-    # Make a short, real wall-clock deadline. SQLite's held read transaction
-    # lets the candidate writes finish but blocks their COMMIT until released.
-    local_now = datetime.now(UTC).astimezone(timezone(timedelta(hours=8)))
-    deadline = local_now.replace(microsecond=0) + timedelta(seconds=3)
-    monkeypatch.setattr(periods, "CUTOFF", deadline.strftime("T%H:%M:%S+08:00"))
-    target = target._replace(date=deadline.date().isoformat())
-    assert target.open
-
-    score_version(store, 1)
-    history_before = {name: rows(store, name) for name in ("result", "score")}
-    path = Path(str(store.db.execute("PRAGMA database_list").fetchone()[2]))
-    reader = sqlite3.connect(str(path))
+def test_a_busy_database_is_explained(store: Store, tmp_path: Path) -> None:
+    reader = sqlite3.connect(tmp_path / "store")
     reader.execute("BEGIN")
     reader.execute("SELECT count(*) FROM period").fetchone()
-
-    ready = threading.Event()
-    outcome: list[BaseException] = []
-    original_check = Store._check_pending_ahead
-
-    def observed_check(self: Store) -> None:
-        original_check(self)
-        if self._pending_ahead:
-            ready.set()
-
-    monkeypatch.setattr(Store, "_check_pending_ahead", observed_check)
-
-    def write_candidate() -> None:
-        writer_store = Store(path)
-        try:
-            with writer_store.writing():
-                writer_store.add_ahead(1, target, State.COMPLETE, (A, B))
-        except BaseException as error:
-            outcome.append(error)
-        finally:
-            writer_store.close()
-
-    writer = threading.Thread(target=write_candidate)
-    writer.start()
-    try:
-        assert ready.wait(5)
-        # Leave the reader lock in place through the cutoff; the writer's
-        # transaction cannot return from COMMIT until this connection ends it.
-        current = datetime.now(UTC).astimezone(timezone(timedelta(hours=8)))
-        wait = (deadline - current).total_seconds()
-        if wait > 0:
-            time.sleep(wait + 0.15)
-    finally:
-        reader.rollback()
-        reader.close()
-    writer.join(5)
-    assert not writer.is_alive()
-    assert outcome == []
-    assert not target.open
-    assert store.verify_ahead(1, target) is False
-    assert store.db.execute("SELECT verified FROM ahead").fetchall() == [(0,)]
-    assert {name: rows(store, name) for name in ("result", "score")} == history_before
-
-
-def test_locked_database_raises_plain_store_error(tmp_path: Path) -> None:
-    import os
-    import select
-
-    path = tmp_path / "locked.db"
-    store = Store(path, create=True)
-    store.close()
-
-    ready_read, ready_write = os.pipe()
-    release_read, release_write = os.pipe()
-    pid = os.fork()
-    if pid == 0:
-        try:
-            os.close(ready_read)
-            os.close(release_write)
-            reader = sqlite3.connect(str(path))
-            reader.execute("BEGIN")
-            reader.execute("SELECT count(*) FROM period").fetchone()
-            os.write(ready_write, b"G")
-            os.read(release_read, 1)
-        finally:
-            os._exit(0)
-    os.close(ready_write)
-    os.close(release_read)
-    try:
-        ready, _, _ = select.select([ready_read], [], [], 30)
-        assert ready and os.read(ready_read, 1) == b"G"
-        writer = Store(path)
-        try:
-            with pytest.raises(StoreError, match="被其他程式占用"):
-                writer.add_strategy("T539", "blocked", 1)
-        finally:
-            writer.close()
-    finally:
-        os.write(release_write, b"R")
-        os.waitpid(pid, 0)
-        os.close(ready_read)
-        os.close(release_write)
+    store.db.execute("PRAGMA busy_timeout=50")
+    with pytest.raises(StoreError, match="正在被其他程式使用"):
+        store.add_strategy("T539", "blocked", 1)
+    reader.close()
+    store.add_strategy("T539", "blocked", 1)  # 放開之後可以照常寫

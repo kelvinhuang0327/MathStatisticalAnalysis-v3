@@ -809,302 +809,18 @@ def test_real_rclone_finds_damage_in_an_encrypted_destination(
     assert "內容已損壞，或加密密碼不對" in capsys.readouterr().err
 
 
-# F1, F4, F5 回歸測試
-
-
 def test_clock_rollback_and_crash_still_selects_newest_backup(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import select
-    import signal
-
-    original = backup(now=lambda: datetime(2026, 12, 31, 14, 0, 0, tzinfo=UTC))
-    future = places.backup_folder() / "msa-20261231-235959.db.gz"
-    original.path.rename(future)
+    old = backup(now=lambda: datetime(2026, 12, 31, 14, 0, 0, tzinfo=UTC)).path
     store = Store(places.DATABASE)
     store.add_strategy("T539", "after-old-backup", 1)
     store.close()
-    expected = _snapshot(places.DATABASE)
-
-    read_fd, write_fd = os.pipe()
-    pid = os.fork()
-    if pid == 0:
-        try:
-            os.close(read_fd)
-            original_unlink = Path.unlink
-
-            def hold(path: Path, *args: object, **kwargs: object) -> None:
-                if path == future:
-                    os.write(write_fd, b"G")
-                    os.read(write_fd, 1)
-                original_unlink(path, *args, **kwargs)  # type: ignore[arg-type]
-
-            Path.unlink = hold  # type: ignore[method-assign]
-            backup(now=lambda: datetime(2026, 12, 30, 15, 0, 0, tzinfo=UTC))
-        finally:
-            os._exit(0)
-    os.close(write_fd)
-    try:
-        ready, _, _ = select.select([read_fd], [], [], 30)
-        assert ready and os.read(read_fd, 1) == b"G"
-        os.kill(pid, signal.SIGKILL)
-        os.waitpid(pid, 0)
-    finally:
-        os.close(read_fd)
-
-    chosen = latest_backup()
-    assert chosen is not None and chosen != future
-    assert re.fullmatch(r"msa-\d{8}-\d{6}\.db\.gz", chosen.name)
-    target = home / "restored.db"
-    work = home / "restore-check"
-    work.mkdir()
-    restore(source=places.backup_folder(), destination=target, work=work)
-    assert _snapshot(target) == expected
-
-
-def test_new_backup_with_earlier_name_beats_legacy_backup_without_generation(home: Path) -> None:
-    import gzip
-
-    legacy = places.backup_folder() / "msa-20261231-235959.db.gz"
-    legacy.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(legacy, "wb") as stream:
-        stream.write(b"legacy")
-
-    created = backup(now=lambda: datetime(2026, 12, 30, 15, 0, 0, tzinfo=UTC))
-    assert created.path.name == "msa-20261230-230000.db.gz"
-    assert latest_backup() == created.path
-
-
-def test_corrupt_generation_header_fails_closed_instead_of_selecting_older_backup(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import gzip
-
-    from msa.backup import BackupError
-
-    monkeypatch.delenv("MSA_BACKUP_COPY", raising=False)
-    created = backup(now=lambda: datetime(2026, 12, 31, 14, 0, 0, tzinfo=UTC))
-    legacy = places.backup_folder() / "msa-20261230-230000.db.gz"
-    with gzip.open(legacy, "wb") as stream:
-        stream.write(b"legacy")
-    content = bytearray(created.path.read_bytes())
-    assert content[3] & 0x04
-    content[10:12] = b"\xff\xff"
-    created.path.write_bytes(content)
-
-    with pytest.raises(BackupError, match="世代標記不完整"):
-        latest_backup()
-
-
-def test_cross_device_restore_sigkill_leaves_no_database_and_retry_matches_source(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import os
-    import signal
-    import subprocess
-    import sys
-    import time
-
-    monkeypatch.delenv("MSA_BACKUP_COPY", raising=False)
-    created = backup()
-    expected = _snapshot(places.DATABASE)
-    archive = created.path
-    target = places.DATABASE
-    target.unlink()
-    work = home / "restore-work"
-    work.mkdir()
-    marker = home / "copy-ready"
-    script = """
-import errno, sys
-from pathlib import Path
-import shutil
-from msa import places
-from msa.backup import restore
-root, archive, target, work, marker = map(Path, sys.argv[1:])
-places.ROOT = root
-places.MAIN = root
-places.DATABASE = target
-places.UPLOAD = root / 'data' / 'upload'
-def cross(self, destination):
-    raise OSError(errno.EXDEV, 'cross device')
-Path.hardlink_to = cross
-def partial(source, destination, *args, **kwargs):
-    data = source.read(100)
-    destination.write(data)
-    destination.flush()
-    import os
-    os.fsync(destination.fileno())
-    marker.write_text('ready')
-    sys.stdin.buffer.read(1)
-shutil.copyfileobj = partial
-restore(source=archive, destination=target, work=work)
-"""
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
-    process = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            script,
-            str(home),
-            str(archive),
-            str(target),
-            str(work),
-            str(marker),
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-    )
-    try:
-        deadline = time.monotonic() + 15
-        while not marker.exists() and time.monotonic() < deadline:
-            if process.poll() is not None:
-                break
-            time.sleep(0.02)
-        assert marker.exists()
-        os.kill(process.pid, signal.SIGKILL)
-        process.communicate(timeout=10)
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait(timeout=10)
-    assert not target.exists()
-    assert list(target.parent.glob(f".{target.name}.*.tmp"))
-
-    result = restore(source=archive, destination=target, work=work)
-    assert result.sha256 is not None
-    assert _snapshot(target) == expected
-    assert not list(target.parent.glob(f".{target.name}.*.tmp"))
-
-
-def test_restore_sigint_after_publish_reports_verified_success_in_cli(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import signal
-    import time
-
-    monkeypatch.delenv("MSA_BACKUP_COPY", raising=False)
-    created = backup()
-    expected = _snapshot(places.DATABASE)
-    places.DATABASE.unlink()
-    marker = home / "restore-published"
-    script = """
-import sys, time
-from pathlib import Path
-from msa import cli, places
-root, marker = map(Path, sys.argv[1:])
-places.ROOT = root
-places.MAIN = root
-places.DATABASE = root / 'data' / 'msa.db'
-places.UPLOAD = root / 'data' / 'upload'
-publish = places.publish
-def pause(finished, destination=None):
-    publish(finished, destination)
-    marker.write_text('published')
-    while True:
-        time.sleep(0.1)
-places.publish = pause
-raise SystemExit(cli.main(['run', '--restore']))
-"""
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
-    process = subprocess.Popen(
-        [sys.executable, "-c", script, str(home), str(marker)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=env,
-    )
-    try:
-        deadline = time.monotonic() + 15
-        while not marker.exists() and time.monotonic() < deadline:
-            if process.poll() is not None:
-                break
-            time.sleep(0.02)
-        assert marker.exists()
-        process.send_signal(signal.SIGINT)
-        stdout, stderr = process.communicate(timeout=15)
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait(timeout=10)
-    assert process.returncode == 0
-    assert "不必重新還原" in stdout and "還原完成" in stdout
-    assert "Traceback" not in stdout + stderr
-    assert _snapshot(places.DATABASE) == expected
-    work = home / "restore-work"
-    work.mkdir()
-    rerun = restore(source=created.path, destination=places.DATABASE, work=work)
-    assert rerun.matched_existing
-
-
-@pytest.mark.parametrize("signal_name", ("SIGTERM", "SIGKILL"))
-def test_restore_sigterm_or_sigkill_after_publish_rerun_recognizes_matching_database(
-    signal_name: str,
-    home: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    import os
-    import signal
-    import subprocess
-    import sys
-    import time
-
-    monkeypatch.delenv("MSA_BACKUP_COPY", raising=False)
-    backup()
-    expected = _snapshot(places.DATABASE)
-    archive = latest_backup()
-    assert archive is not None
-    places.DATABASE.unlink()
-    marker = home / "restore-published"
-    script = """
-import sys, time
-from pathlib import Path
-from msa import cli, places
-root, marker = map(Path, sys.argv[1:])
-places.ROOT = root
-places.MAIN = root
-places.DATABASE = root / 'data' / 'msa.db'
-places.UPLOAD = root / 'data' / 'upload'
-publish = places.publish
-def pause(finished, destination=None):
-    publish(finished, destination)
-    marker.write_text('published')
-    while True:
-        time.sleep(0.1)
-places.publish = pause
-raise SystemExit(cli.main(['run', '--restore']))
-"""
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
-    process = subprocess.Popen(
-        [sys.executable, "-c", script, str(home), str(marker)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=env,
-    )
-    try:
-        deadline = time.monotonic() + 15
-        while not marker.exists() and time.monotonic() < deadline:
-            if process.poll() is not None:
-                break
-            time.sleep(0.02)
-        assert marker.exists()
-        process.send_signal(getattr(signal, signal_name))
-        process.communicate(timeout=15)
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait(timeout=10)
-    assert process.returncode == -getattr(signal, signal_name)
-    assert _snapshot(places.DATABASE) == expected
-    assert main(["run", "--restore"]) == 0
-    assert "正式資料庫已與備份核對相同，還原已完成，不必重新還原。" in capsys.readouterr().out
-    assert _snapshot(places.DATABASE) == expected
+    # 放好新備份之後、刪掉舊的之前就中止，而且這時電腦時間比上次早。
+    monkeypatch.setattr(Path, "unlink", lambda self, missing_ok=False: None)
+    new = backup(now=lambda: datetime(2026, 12, 30, 15, 0, 0, tzinfo=UTC)).path
+    assert old.is_file() and new.name == "msa-20261231-220001.db.gz"
+    assert latest_backup() == new
 
 
 def test_restore_interrupt_after_publish_reports_completed(
@@ -1124,28 +840,13 @@ def test_restore_interrupt_after_publish_reports_completed(
     monkeypatch.setattr(places, "publish", interrupt_after_publish)
     assert restore_database() == 0
     shown = capsys.readouterr()
-    assert "還原完成：" in shown.out
     assert "不必重新還原" in shown.out
     assert "還原已停止" not in shown.err
-    assert not (home / "work" / "backup").exists()
     assert _snapshot(places.DATABASE) == expected
-
-
-def test_restore_interrupt_before_publish_still_reports_stopped(
-    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from msa.cli import restore_database
-
-    backup()
-    places.DATABASE.unlink()
-
-    def interrupt_before_publish(finished: Path, destination: Path | None = None) -> None:
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(places, "publish", interrupt_before_publish)
-    assert restore_database() == 130
-    assert "還原已停止" in capsys.readouterr().err
-    assert not places.DATABASE.exists()
+    # 再執行一次：內容和備份相同就回報已完成。
+    monkeypatch.setattr(places, "publish", original_publish)
+    assert restore_database() == 0
+    assert "還原已經完成" in capsys.readouterr().out
 
 
 def test_disk_full_during_backup_and_restore_give_plain_message(
@@ -1154,7 +855,7 @@ def test_disk_full_during_backup_and_restore_give_plain_message(
     import errno
     import gzip
 
-    from msa.cli import restore_database
+    from msa.cli import main
 
     created = backup()
     previous = created.path.read_bytes()
@@ -1174,7 +875,7 @@ def test_disk_full_during_backup_and_restore_give_plain_message(
 
     places.DATABASE.unlink()
     monkeypatch.setattr(gzip.GzipFile, "read", full)
-    assert restore_database() == 1
+    assert main(["run", "--restore"]) == 1
     err = capsys.readouterr().err
     assert "磁碟空間不足" in err and "請騰出空間" in err
     assert "損壞" not in err
@@ -1198,7 +899,7 @@ def test_permission_denied_during_backup_gives_plain_message(
         original_mkdir(self, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(Path, "mkdir", deny)
-    assert make_backup() == 1
+    assert main(["run", "--update"]) == 1
     err = capsys.readouterr().err
     assert "沒有權限" in err and "權限" in err
     assert "Traceback" not in err

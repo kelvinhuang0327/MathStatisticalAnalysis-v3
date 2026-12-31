@@ -1,7 +1,6 @@
 """唯一的指令入口。新功能加在 `msa run` 裡，不另外新增工具。"""
 
 import argparse
-import errno
 import signal
 import socket
 import sys
@@ -17,7 +16,7 @@ import uvicorn
 from msa import CATEGORIES, places
 from msa.api import create_app
 from msa.backfill import BackfillError, Progress, ahead, backfill
-from msa.backup import BackupError, backup, format_backup, format_restore, restore, verify_restored
+from msa.backup import BackupError, backup, format_backup, format_restore, restore
 from msa.frontend import FrontendError, ensure_built
 from msa.intake import Intake, IntakeError
 from msa.legacy import forecasts
@@ -90,18 +89,6 @@ def convert(source: Path) -> int:
     return 0
 
 
-def _explain_os_error(error: OSError, action: str) -> str | None:
-    if error.errno in (errno.ENOSPC, errno.EDQUOT):
-        return f"磁碟空間不足，無法{action}。原有資料與備份都已保留，請騰出空間後再試一次。"
-    if isinstance(error, PermissionError) or error.errno in (
-        errno.EACCES,
-        errno.EPERM,
-        errno.EROFS,
-    ):
-        return f"沒有權限，無法{action}。原有資料與備份都已保留，請確認資料夾與檔案權限後再試一次。"
-    return None
-
-
 def update() -> int:
     """取得新的期次，再補算。適合排程執行：有需要選擇的內容時，結束代碼不是 0。"""
     signal.signal(signal.SIGINT, _stop_once)
@@ -111,11 +98,6 @@ def update() -> int:
     except (PlaceError, IntakeError, StoreError) as error:
         print(error, file=sys.stderr)
         return 1
-    except OSError as error:
-        if message := _explain_os_error(error, "更新期次"):
-            print(message, file=sys.stderr)
-            return 1
-        raise
     except KeyboardInterrupt:
         print("期次更新已停止。重新執行同一個指令會接續。", file=sys.stderr)
         return 130
@@ -127,9 +109,6 @@ def update() -> int:
     for conflict in found.conflicts:
         text = f"{conflict.category} 第 {conflict.period} 期有不同的內容，請到系統狀態頁選擇"
         print(text, file=sys.stderr)
-    if found.conflicts:
-        backed = make_backup()
-        return backed or 1
     filled = fill()
     if filled == 130:
         return 130
@@ -145,10 +124,11 @@ def make_backup() -> int:
         print(f"備份失敗：{error}", file=sys.stderr)
         return 1
     except OSError as error:
-        if message := _explain_os_error(error, "建立備份"):
-            print(f"備份失敗：{message}", file=sys.stderr)
-            return 1
-        raise
+        message = places.explain_os_error(error, "建立備份")
+        if message is None:
+            raise
+        print(f"備份失敗：{message}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("備份已停止。前一份備份不受影響。", file=sys.stderr)
         return 130
@@ -167,36 +147,24 @@ def make_backup() -> int:
 
 def restore_database() -> int:
     signal.signal(signal.SIGINT, _stop_once)
-    result = None
+    existed = places.DATABASE.exists()
     try:
         result = restore()
-        if result.interrupted:
-            print(f"收到中斷訊號，但{format_restore(result)}，正式資料庫已經放好，不必重新還原。")
-            return 0
-        if result.matched_existing:
-            print("正式資料庫已與備份核對相同，還原已完成，不必重新還原。")
-            return 0
-        print(format_restore(result))
-        return 0
     except (PlaceError, BackupError, StoreError) as error:
         print(error, file=sys.stderr)
         return 1
-    except OSError as error:
-        if message := _explain_os_error(error, "還原備份"):
-            print(message, file=sys.stderr)
-            return 1
-        raise
     except KeyboardInterrupt:
-        if result is not None and result.sha256:
-            try:
-                verify_restored(result.path, expected_sha256=result.sha256)
-            except BackupError:
-                print("還原已停止；資料庫未通過來源核對，請先檢查正式資料庫。", file=sys.stderr)
-                return 130
-            print(f"收到中斷訊號，但{format_restore(result)}，正式資料庫已經放好，不必重新還原。")
+        # 資料庫是核對完才一次放上去的，檔案在就是完整的。
+        if not existed and places.DATABASE.exists():
+            print("收到中斷訊號時，正式資料庫已經核對並放好，不必重新還原。")
             return 0
         print("還原已停止。", file=sys.stderr)
         return 130
+    if result.existed:
+        print("正式資料庫和備份內容相同，還原已經完成，不必重新還原。")
+        return 0
+    print(format_restore(result))
+    return 0
 
 
 def fill() -> int:
@@ -267,6 +235,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--restore", action="store_true", help="從最新的備份還原正式資料庫；已有正式資料庫時拒絕"
     )
     args = parser.parse_args(argv)
+    try:
+        return _dispatch(args)
+    except OSError as error:
+        message = places.explain_os_error(error, "完成這個動作")
+        if message is None:
+            raise
+        print(message, file=sys.stderr)
+        return 1
+
+
+def _dispatch(args: argparse.Namespace) -> int:
     if args.convert:
         return convert(args.convert)
     if args.restore:

@@ -5,7 +5,6 @@
 還沒有實際結果的下一期也一起算，存成事前固定的組合，不計分。
 """
 
-import errno
 import os
 import shutil
 import signal
@@ -136,41 +135,25 @@ def ahead(store: Store, category: str) -> Ahead | None:
     return Ahead(target, fixed, strategies + len(unregistered(store, category)))
 
 
-def _clock_behind_message(category: str, period: int) -> str:
+def _clock_message(target: Awaited) -> str:
     return (
-        f"{category} 第 {period} 期沒有寫入事前固定："
-        "電腦時間早於資料庫已記錄的時間，或重開機後的連續時鐘無法驗證。"
-        "請確認系統時間與時鐘狀態，再重新執行"
+        f"{target.category} 第 {target.period} 期沒有事前固定："
+        "電腦時間早於資料庫已記錄的時間，請確認系統時間後再執行一次"
     )
 
 
-def _explain_os_error(error: OSError, action: str) -> BackfillError | None:
-    if error.errno in (errno.ENOSPC, errno.EDQUOT):
-        return BackfillError(f"磁碟空間不足，無法{action}。原有資料已保留，請騰出空間後再試一次。")
-    if isinstance(error, PermissionError) or error.errno in (
-        errno.EACCES,
-        errno.EPERM,
-        errno.EROFS,
-    ):
-        return BackfillError(
-            f"沒有權限，無法{action}。原有資料已保留，請確認資料夾與檔案權限後再試一次。"
-        )
-    return None
-
-
-def _members(store: Store, category: str) -> tuple[list[Member], list[str]]:
+def _members(store: Store, category: str) -> Iterator[Member]:
     target = store.awaited(category)
     fixed: set[int] = set()
-    behind = False
-    reported_behind = False
-    problems: list[str] = []
+    behind = bool(target) and store.clock_behind()
+    if target and not target.open and not behind:
+        store.remember_time()  # 記住這一期已經截止過，之後把時鐘往回調也不能再固定
     if target:
         rows = store.db.execute(
             "SELECT version FROM ahead WHERE period=? AND basis=? AND verified=1",
             (target.period, target.basis),
         )
         fixed = {version for (version,) in rows}
-        behind = store.clock_behind()
     wanted = {
         period
         for (period,) in store.db.execute(
@@ -182,17 +165,11 @@ def _members(store: Store, category: str) -> tuple[list[Member], list[str]]:
         "WHERE v.active=1 AND s.category=? ORDER BY s.name",
         (category,),
     ).fetchall()
-    members: list[Member] = []
     for version, name, groups in active:
         have = store.db.execute("SELECT period FROM result WHERE version=?", (version,))
         absent = wanted - {period for (period,) in have}
-        if target and target.open and version not in fixed:
-            if behind:
-                if not reported_behind:
-                    problems.append(_clock_behind_message(category, target.period))
-                    reported_behind = True
-            else:
-                absent.add(target.period)
+        if target and target.open and not behind and version not in fixed:
+            absent.add(target.period)
         if not absent:
             continue
         last = store.db.execute(
@@ -205,15 +182,15 @@ def _members(store: Store, category: str) -> tuple[list[Member], list[str]]:
             period, state, blob = last
             kept = tuple(decode([blob], groups)[0].tolist()) if blob else ()
             stored = (period, State(state), kept)
-        members.append(Member(version, name, groups, frozenset(absent), stored))
-    return members, problems
+        yield Member(version, name, groups, frozenset(absent), stored)
 
 
 def plan(store: Store, category: str) -> tuple[list[Piece], list[str]]:
     """要算的工作，以及沒有程式可以算的策略。同一個母策略的放在一起，母策略就只算一次。"""
     families: dict[str, list[Member]] = defaultdict(list)
-    found_members, problems = _members(store, category)
-    for member in found_members:
+    target = store.awaited(category)
+    problems = [_clock_message(target)] if target and store.clock_behind() else []
+    for member in _members(store, category):
         try:
             find(category, member.name)
         except KeyError:
@@ -350,35 +327,15 @@ def _write(store: Store, computed: Computed) -> tuple[int, list[str]]:
     if computed.ahead:
         target, fixed = computed.ahead
         count += len(fixed)
-        if store.clock_behind():
-            problems.append(_clock_behind_message(target.category, target.period))
-        elif target.open:
-            try:
-                with store.writing():
-                    for version, (_, state, groups) in fixed.items():
-                        store.add_ahead(version, target, state, groups)
-            except StoreError as error:
-                if "截止時間" in str(error) or "早於資料庫已記錄的時間" in str(error):
-                    problems.append(str(error))
-                else:
-                    raise
-            else:
-                for version in fixed:
-                    try:
-                        verified = store.verify_ahead(version, target)
-                    except StoreError as error:
-                        message = str(error)
-                        if "截止時間" not in message and "早於資料庫已記錄的時間" not in message:
-                            raise
-                        verified = False
-                    if not verified:
-                        problems.append(
-                            f"{target.category} 第 {target.period} 期的固定紀錄未能在提交後"
-                            "證明仍早於截止時間"
-                        )
-        else:
+        if target.open and not store.clock_behind():
+            with store.writing():
+                for version, (_, state, groups) in fixed.items():
+                    store.add_ahead(version, target, state, groups)
+        if not store.verify_ahead(target):
             problems.append(
-                f"{target.category} 第 {target.period} 期過了截止時間，沒有全部固定"
+                _clock_message(target)
+                if store.clock_behind()
+                else f"{target.category} 第 {target.period} 期過了截止時間，沒有全部固定"
             )
     return count, problems
 
@@ -404,20 +361,15 @@ def backfill(
     """補算全部缺少的期數，寫入正式資料庫。stop 被設定時，寫完手上的部分就結束。"""
     if not places.DATABASE.is_file():
         raise BackfillError("還沒有資料。先轉入舊系統的結果。")
-    try:
-        if shutil.disk_usage(places.DATABASE.parent).free < NEEDED_BYTES:
-            raise BackfillError(f"可用空間不足 {NEEDED_BYTES / 1e9:.0f} GB，先騰出空間再補算。")
-        stop = stop or threading.Event()
-        with places.working("backfill"):
-            store = Store(places.DATABASE)
-            try:
-                return _run(store, categories, report, stop)
-            finally:
-                store.close()
-    except OSError as error:
-        raise _explain_os_error(error, "補算") or BackfillError(
-            f"補算時發生錯誤：{error}"
-        ) from error
+    if shutil.disk_usage(places.DATABASE.parent).free < NEEDED_BYTES:
+        raise BackfillError(f"可用空間不足 {NEEDED_BYTES / 1e9:.0f} GB，先騰出空間再補算。")
+    stop = stop or threading.Event()
+    with places.working("backfill"):
+        store = Store(places.DATABASE)
+        try:
+            return _run(store, categories, report, stop)
+        finally:
+            store.close()
 
 
 def _run(
@@ -426,12 +378,6 @@ def _run(
     report: Callable[[Progress], None],
     stop: threading.Event,
 ) -> Progress:
-    pending = store.pending_conflicts()
-    if pending:
-        message = "有期次內容衝突尚未選擇，先到系統狀態頁處理；補算與事前固定暫停。"
-        progress = Progress(0, 0, (message,))
-        report(progress)
-        return progress
     pieces: list[Piece] = []
     problems: list[str] = []
     for category in categories:

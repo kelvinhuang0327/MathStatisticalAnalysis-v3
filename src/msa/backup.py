@@ -10,11 +10,9 @@
 7. 放進 data/backup/，最後才刪掉前一份。
 """
 
-import errno
 import fcntl
 import gzip
 import hashlib
-import io
 import os
 import re
 import shutil
@@ -40,10 +38,6 @@ COMPARE_BATCH = 20_000
 EXTRA_SPACE = 32 * 1024 * 1024
 BACKUP_PATTERN = "msa-*.db.gz"
 BACKUP_NAME = re.compile(r"msa-\d{8}-\d{6}\.db\.gz")
-_EXTRA_ID = b"MS"
-_FEXTRA = 0x04
-_SPACE_ERRNOS = (errno.ENOSPC, errno.EDQUOT)
-_PERM_ERRNOS = (errno.EACCES, errno.EPERM, errno.EROFS)
 RCLONE_TIMEOUT = 600.0
 RCLONE_ACTIONS = {
     "copy": "複製到目的地",
@@ -148,9 +142,7 @@ class RestoreResult(NamedTuple):
     size: int
     tables: dict[str, int]
     timings: RestoreTimings
-    interrupted: bool = False
-    sha256: str | None = None
-    matched_existing: bool = False
+    existed: bool = False  # 正式資料庫本來就在，而且和備份內容相同
 
 
 def format_bytes(size: int) -> str:
@@ -186,119 +178,12 @@ def format_restore(result: RestoreResult) -> str:
     )
 
 
-def _explain_os_error(error: OSError, action: str) -> BackupError | None:
-    if error.errno in _SPACE_ERRNOS:
-        return BackupError(
-            f"磁碟空間不足，無法{action}。原有資料與備份都已保留，請騰出空間後再試一次。"
-        )
-    if isinstance(error, PermissionError) or error.errno in _PERM_ERRNOS:
-        return BackupError(
-            f"沒有權限，無法{action}。原有資料與備份都已保留，請確認資料夾與檔案權限後再試一次。"
-        )
-    return None
-
-
-def _encode_generation(generation: int) -> bytes:
-    return _EXTRA_ID + (8).to_bytes(2, "little") + generation.to_bytes(8, "big")
-
-
-class _GzipExtraWriter:
-    """在 gzip 檔頭寫入 FEXTRA 世代號，檔名格式與解壓縮方式都維持不變。"""
-
-    def __init__(self, target: io.BufferedWriter, extra: bytes) -> None:
-        self._target = target
-        self._extra = extra
-        self._header = bytearray()
-        self._done = False
-
-    def write(self, data: bytes | bytearray | memoryview) -> int:
-        raw = bytes(data)
-        if self._done:
-            return self._target.write(raw)
-        need = 10 - len(self._header)
-        self._header.extend(raw[:need])
-        if len(self._header) == 10:
-            self._header[3] |= _FEXTRA
-            self._target.write(bytes(self._header))
-            self._target.write(len(self._extra).to_bytes(2, "little"))
-            self._target.write(self._extra)
-            self._done = True
-            if len(raw) > need:
-                self._target.write(raw[need:])
-        return len(raw)
-
-    def flush(self) -> None:
-        self._target.flush()
-
-
-def _read_generation(path: Path) -> int:
-    """從 gzip 檔頭讀世代號。只有完整、合法的舊式 header 才回傳 0。"""
-    try:
-        with path.open("rb") as stream:
-            header = stream.read(10)
-            if len(header) != 10 or header[:2] != b"\x1f\x8b" or header[2] != 8:
-                raise BackupError(f"備份檔檔頭不完整或格式錯誤：{path.name}")
-            if not (header[3] & _FEXTRA):
-                marker = stream.read(4)
-                if marker == _EXTRA_ID + (8).to_bytes(2, "little"):
-                    raise BackupError(f"備份檔的世代標記損壞：{path.name}")
-                return 0
-            raw_len = stream.read(2)
-            if len(raw_len) != 2:
-                raise BackupError(f"備份檔世代標記不完整：{path.name}")
-            extra_len = int.from_bytes(raw_len, "little")
-            extra = stream.read(extra_len)
-            if len(extra) != extra_len:
-                raise BackupError(f"備份檔世代標記不完整：{path.name}")
-    except OSError:
-        raise BackupError(f"無法讀取備份檔檔頭：{path.name}") from None
-    pos = 0
-    generation: int | None = None
-    while pos + 4 <= len(extra):
-        sub_id = extra[pos : pos + 2]
-        sub_len = int.from_bytes(extra[pos + 2 : pos + 4], "little")
-        end = pos + 4 + sub_len
-        if end > len(extra):
-            raise BackupError(f"備份檔世代標記格式錯誤：{path.name}")
-        if sub_id == _EXTRA_ID and sub_len == 8:
-            if generation is not None:
-                raise BackupError(f"備份檔有重複世代標記：{path.name}")
-            generation = int.from_bytes(extra[pos + 4 : end], "big")
-        pos = end
-    if pos != len(extra) or generation is None or generation <= 0:
-        raise BackupError(f"備份檔缺少有效世代標記：{path.name}")
-    return generation
-
-
-def _next_generation(directory: Path) -> int:
-    if not directory.is_dir():
-        return 1
-    generations = [
-        _read_generation(path) for path in directory.glob(BACKUP_PATTERN) if path.is_file()
-    ]
-    return max(generations, default=0) + 1
-
-
 def latest_backup(folder: Path | None = None) -> Path | None:
-    """最新的備份檔；先比較 gzip 檔頭的遞增世代號，再比較台灣時間檔名。"""
+    """最新的備份檔；檔名帶台灣時間，排序後最後一個就是最新。"""
     directory = places.backup_folder() if folder is None else folder
-    try:
-        directory.stat()
-    except FileNotFoundError:
-        return None
-    except OSError:
-        raise BackupError(f"無法讀取備份資料夾：{directory}") from None
     if not directory.is_dir():
         return None
-    try:
-        found = [path for path in directory.glob(BACKUP_PATTERN) if path.is_file()]
-        versions = [(path, _read_generation(path)) for path in found]
-    except OSError:
-        raise BackupError(f"無法列出備份資料夾：{directory}") from None
-    versioned = [generation for _, generation in versions if generation > 0]
-    if len(versioned) != len(set(versioned)):
-        raise BackupError("備份檔有重複世代，無法判定哪一份最新。")
-    found = [path for path, _ in sorted(versions, key=lambda item: (item[1], item[0].name))]
+    found = sorted(path for path in directory.glob(BACKUP_PATTERN) if path.is_file())
     return found[-1] if found else None
 
 
@@ -452,31 +337,6 @@ def _online_copy(source: Path, destination: Path) -> None:
     try:
         with closing(_open_ro(source)) as src_db, closing(sqlite3.connect(destination)) as dst_db:
             src_db.backup(dst_db)
-    except sqlite3.OperationalError as error:
-        text = str(error).lower()
-        code = getattr(error, "sqlite_errorcode", None)
-        if (
-            code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-            or "locked" in text
-            or "busy" in text
-        ):
-            raise BackupError(
-                "正式資料庫目前被其他程式占用，無法備份。"
-                "原有資料與備份都已保留，請等其他作業結束後再試一次。"
-            ) from error
-        if code == sqlite3.SQLITE_FULL or "full" in text:
-            raise BackupError(
-                "磁碟空間不足，無法備份。原有資料與備份都已保留，請騰出空間後再試一次。"
-            ) from error
-        if (
-            code in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM)
-            or "readonly" in text
-            or "permission" in text
-        ):
-            raise BackupError(
-                "沒有權限讀取正式資料庫或寫入暫存檔。原有資料與備份都已保留，請確認權限後再試一次。"
-            ) from error
-        raise BackupError(f"無法讀取正式資料庫：{error}") from error
     except sqlite3.Error as error:
         raise BackupError(f"無法讀取正式資料庫：{error}") from error
 
@@ -500,25 +360,26 @@ def _same_as_latest(copy_sha256: str, latest: Path) -> bool:
     return digest.hexdigest() == copy_sha256
 
 
-def _compress(source: Path, destination: Path, generation: int = 0) -> None:
-    try:
-        with source.open("rb") as src, destination.open("wb") as raw_out:
-            target: io.BufferedWriter | _GzipExtraWriter = (
-                _GzipExtraWriter(raw_out, _encode_generation(generation))
-                if generation > 0
-                else raw_out
-            )
-            with gzip.GzipFile(
-                filename="", mode="wb", compresslevel=COMPRESS_LEVEL, fileobj=target
-            ) as gz:
-                while chunk := src.read(CHUNK_SIZE):
-                    gz.write(chunk)
-            raw_out.flush()
-            os.fsync(raw_out.fileno())
-    except OSError as error:
-        raise _explain_os_error(error, "建立備份") or BackupError(
-            f"建立備份時發生錯誤：{error}"
-        ) from error
+def _name_after(stamp: datetime, latest: Path | None) -> str:
+    """檔名的先後就是備份的先後。時鐘倒退過時，改用前一份的時間再加一秒。"""
+    name = f"msa-{stamp:%Y%m%d-%H%M%S}.db.gz"
+    if latest is None or not BACKUP_NAME.fullmatch(latest.name) or name >= latest.name:
+        return name
+    previous = datetime.strptime(latest.name, "msa-%Y%m%d-%H%M%S.db.gz")
+    return f"msa-{previous + timedelta(seconds=1):%Y%m%d-%H%M%S}.db.gz"
+
+
+def _compress(source: Path, destination: Path) -> None:
+    with (
+        source.open("rb") as src,
+        destination.open("wb") as raw_out,
+        gzip.GzipFile(filename="", mode="wb", compresslevel=COMPRESS_LEVEL, fileobj=raw_out) as gz,
+    ):
+        while chunk := src.read(CHUNK_SIZE):
+            gz.write(chunk)
+        gz.flush()
+        raw_out.flush()
+        os.fsync(raw_out.fileno())
 
 
 def _decompress(source: Path, destination: Path) -> str:
@@ -530,11 +391,9 @@ def _decompress(source: Path, destination: Path) -> str:
                 out.write(chunk)
             out.flush()
             os.fsync(out.fileno())
-    except OSError as error:
-        raise _explain_os_error(error, "解壓縮備份") or BackupError(
-            f"備份檔無法解壓縮或已損壞：{error}"
-        ) from error
-    except (EOFError, zlib.error) as error:
+    except (OSError, EOFError, zlib.error) as error:
+        if isinstance(error, OSError) and places.explain_os_error(error, ""):
+            raise  # 空間或權限問題，不是備份檔壞了
         raise BackupError(f"備份檔無法解壓縮或已損壞：{error}") from error
     return digest.hexdigest()
 
@@ -660,63 +519,56 @@ def backup(
     source_size = src.stat().st_size
     needed = source_size * 3 + EXTRA_SPACE
 
-    try:
-        with _work_dir(work) as folder:
-            _clean_work(folder)
-            _check_space(folder, needed)
-            _check_space(dest_dir, source_size + EXTRA_SPACE)
+    with _work_dir(work) as folder:
+        _clean_work(folder)
+        _check_space(folder, needed)
+        _check_space(dest_dir, source_size + EXTRA_SPACE)
 
-            copy_path = folder / "copy.db"
-            staged_gz = folder / "archive.db.gz"
-            restored_path = folder / "restored.db"
+        copy_path = folder / "copy.db"
+        staged_gz = folder / "archive.db.gz"
+        restored_path = folder / "restored.db"
 
-            try:
-                t0 = time.monotonic()
-                _online_copy(src, copy_path)
-                t_copy = time.monotonic() - t0
+        try:
+            t0 = time.monotonic()
+            _online_copy(src, copy_path)
+            t_copy = time.monotonic() - t0
 
-                copy_sha = _sha256_file(copy_path)
-                latest = latest_backup(dest_dir)
-                if latest is not None and _same_as_latest(copy_sha, latest):
-                    _clean_work(folder)
-                    total = time.monotonic() - started
-                    timings = BackupTimings(t_copy, 0.0, 0.0, 0.0, 0.0, 0.0, total)
-                    size = latest.stat().st_size
-                    return BackupResult(latest, size, True, timings, *_save_copy(latest))
-
-                stamp = (now() if now else datetime.now(TAIPEI)).astimezone(TAIPEI)
-                name = f"msa-{stamp.strftime('%Y%m%d-%H%M%S')}.db.gz"
-                generation = _next_generation(dest_dir)
-
-                t0 = time.monotonic()
-                _compress(copy_path, staged_gz, generation)
-                t_compress = time.monotonic() - t0
-
-                t0 = time.monotonic()
-                _decompress(staged_gz, restored_path)
-                t_decompress = time.monotonic() - t0
-
-                t0 = time.monotonic()
-                _quick_check(restored_path)
-                t_quick = time.monotonic() - t0
-
-                t0 = time.monotonic()
-                verify_equal(copy_path, restored_path)
-                t_verify = time.monotonic() - t0
-
-                t0 = time.monotonic()
-                published = places.publish_backup(staged_gz, name, dest_dir)
-                t_publish = time.monotonic() - t0
-                size = published.stat().st_size
+            copy_sha = _sha256_file(copy_path)
+            latest = latest_backup(dest_dir)
+            if latest is not None and _same_as_latest(copy_sha, latest):
+                _clean_work(folder)
                 total = time.monotonic() - started
-                saved = _save_copy(published)
-            finally:
-                with suppress(OSError):
-                    _clean_work(folder)
-    except OSError as error:
-        raise _explain_os_error(error, "建立備份") or BackupError(
-            f"建立備份時發生錯誤：{error}"
-        ) from error
+                timings = BackupTimings(t_copy, 0.0, 0.0, 0.0, 0.0, 0.0, total)
+                size = latest.stat().st_size
+                return BackupResult(latest, size, True, timings, *_save_copy(latest))
+
+            stamp = (now() if now else datetime.now(TAIPEI)).astimezone(TAIPEI)
+            name = _name_after(stamp, latest)
+
+            t0 = time.monotonic()
+            _compress(copy_path, staged_gz)
+            t_compress = time.monotonic() - t0
+
+            t0 = time.monotonic()
+            _decompress(staged_gz, restored_path)
+            t_decompress = time.monotonic() - t0
+
+            t0 = time.monotonic()
+            _quick_check(restored_path)
+            t_quick = time.monotonic() - t0
+
+            t0 = time.monotonic()
+            verify_equal(copy_path, restored_path)
+            t_verify = time.monotonic() - t0
+
+            t0 = time.monotonic()
+            published = places.publish_backup(staged_gz, name, dest_dir)
+            t_publish = time.monotonic() - t0
+            size = published.stat().st_size
+            total = time.monotonic() - started
+            saved = _save_copy(published)
+        finally:
+            _clean_work(folder)
 
     timings = BackupTimings(t_copy, t_compress, t_decompress, t_quick, t_verify, t_publish, total)
     return BackupResult(published, size, False, timings, *saved)
@@ -730,13 +582,8 @@ def restore(
     """從備份還原正式資料庫。已經有正式資料庫或舊的日誌檔時一律拒絕，不覆蓋。"""
     started = time.monotonic()
     target = places.DATABASE if destination is None else destination
-    target_exists = target.exists()
-    if target_exists:
-        endings = ("-journal", "-wal", "-shm")
-        sidecars = [target.with_name(target.name + ending) for ending in endings]
-        if any(path.exists() for path in sidecars):
-            raise PlaceError("正式資料庫旁還有日誌檔，不會把它當成已完成的還原。")
-    else:
+    existed = target.exists()
+    if not existed:
         places.check_vacant(target)
 
     if source is None:
@@ -747,79 +594,43 @@ def restore(
         archive = source
     remote_destination = os.environ.get("MSA_BACKUP_COPY") if source is None else None
     if (archive is None or not archive.is_file()) and not remote_destination:
+        if existed:
+            places.check_vacant(target)
         raise BackupError("找不到備份檔案，無法還原。")
 
-    interrupted = False
-    sha: str | None = None
-    tables: dict[str, int] = {}
-    size = 0
-    matched_existing = False
-    t_decompress = t_quick = t_verify = t_publish = 0.0
-    try:
-        with _work_dir(work) as folder:
+    with _work_dir(work) as folder:
+        _clean_work(folder)
+        restored_path = folder / "restored.db"
+        try:
+            if (archive is None or not archive.is_file()) and remote_destination:
+                archive = _restore_remote_backup(
+                    remote_destination, folder, time.monotonic() + RCLONE_TIMEOUT
+                )
+            if archive is None or not archive.is_file():
+                raise BackupError("找不到備份檔案，無法還原。")
+            needed = archive.stat().st_size * 8 + EXTRA_SPACE
+            _check_space(folder, needed)
+            _check_space(target.parent, needed)
+            t0 = time.monotonic()
+            sha = _decompress(archive, restored_path)
+            t_decompress = time.monotonic() - t0
+
+            t0 = time.monotonic()
+            _quick_check(restored_path)
+            t_quick = time.monotonic() - t0
+
+            t0 = time.monotonic()
+            tables = verify_restored(restored_path, expected_sha256=sha)
+            t_verify = time.monotonic() - t0
+
+            t0 = time.monotonic()
+            # 上次放好之後才被中斷時，內容會和備份完全相同；不同的一律拒絕，不覆蓋。
+            if not existed or _sha256_file(target) != sha:
+                places.publish(restored_path, target)
+            t_publish = time.monotonic() - t0
+            size = target.stat().st_size
+        finally:
             _clean_work(folder)
-            restored_path = folder / "restored.db"
-            try:
-                if (archive is None or not archive.is_file()) and remote_destination:
-                    archive = _restore_remote_backup(
-                        remote_destination, folder, time.monotonic() + RCLONE_TIMEOUT
-                    )
-                if archive is None or not archive.is_file():
-                    raise BackupError("找不到備份檔案，無法還原。")
-                needed = archive.stat().st_size * 8 + EXTRA_SPACE
-                _check_space(folder, needed)
-                _check_space(target.parent, needed)
-                t0 = time.monotonic()
-                sha = _decompress(archive, restored_path)
-                t_decompress = time.monotonic() - t0
-
-                t0 = time.monotonic()
-                _quick_check(restored_path)
-                t_quick = time.monotonic() - t0
-
-                t0 = time.monotonic()
-                tables = verify_restored(restored_path, expected_sha256=sha)
-                t_verify = time.monotonic() - t0
-
-                if target.exists():
-                    if _sha256_file(target) != sha:
-                        raise PlaceError("已經有正式資料庫，不會覆蓋。")
-                    tables = verify_restored(target, expected_sha256=sha)
-                    size = target.stat().st_size
-                    matched_existing = True
-                else:
-                    t0 = time.monotonic()
-                    places.publish(restored_path, target)
-                    t_publish = time.monotonic() - t0
-                    size = target.stat().st_size
-            except KeyboardInterrupt:
-                if sha is None or not target.is_file():
-                    raise
-                tables = verify_restored(target, expected_sha256=sha)
-                size = target.stat().st_size
-                interrupted = True
-            finally:
-                with suppress(OSError):
-                    _clean_work(folder)
-    except KeyboardInterrupt:
-        if sha is None or not target.is_file():
-            raise
-        tables = verify_restored(target, expected_sha256=sha)
-        size = target.stat().st_size
-        interrupted = True
-    except OSError as error:
-        raise _explain_os_error(error, "還原備份") or BackupError(
-            f"還原備份時發生錯誤：{error}"
-        ) from error
 
     timings = RestoreTimings(t_decompress, t_quick, t_verify, t_publish, time.monotonic() - started)
-    return RestoreResult(
-        archive,
-        target,
-        size,
-        tables,
-        timings,
-        interrupted=interrupted,
-        sha256=sha,
-        matched_existing=matched_existing,
-    )
+    return RestoreResult(archive, target, size, tables, timings, existed)

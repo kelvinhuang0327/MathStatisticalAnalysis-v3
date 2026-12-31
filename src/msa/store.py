@@ -9,13 +9,9 @@
 缺期不給名次的規則在 msa.ranking。
 """
 
-import ctypes
-import errno
 import hashlib
 import json
 import sqlite3
-import sys
-import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime
@@ -48,20 +44,6 @@ type Result = tuple[int, State, Sequence[int]]
 """（期號、狀態、組合）。只有狀態是「完成」才有組合。"""
 type Score = tuple[int, str, bool, int]
 """（期號、規則、是否達標、精確期望值的分子）。"""
-
-
-class PendingOption(NamedTuple):
-    date: str
-    outcome: int
-    source: str
-
-
-class PendingConflict(NamedTuple):
-    category: str
-    period: int
-    stored: tuple[str, int] | None
-    options: tuple[PendingOption, ...]
-    fixed: bool
 
 
 def _listed(values: Iterable[str]) -> str:
@@ -195,7 +177,7 @@ END""",
 }
 # 事前固定的組合。basis 是當時最後一期的指紋，而每期的指紋都接著前一期算，
 # 所以能證明用的是哪些資料。更正期次後指紋會變，就另外存一筆，原本的保留。
-_AHEAD_LEGACY = {
+_AHEAD = {
     "ahead": f"""CREATE TABLE ahead(
   version INTEGER NOT NULL REFERENCES version(id),
   period INTEGER NOT NULL,
@@ -237,49 +219,41 @@ END""",
 END""",
 }
 _BEFORE_AHEAD = dict(SCHEMA)
-SCHEMA |= _AHEAD_LEGACY
-_BEFORE_GUARDS = dict(SCHEMA)
-_AHEAD = {
-    "ahead": f"""CREATE TABLE ahead(
-  version INTEGER NOT NULL REFERENCES version(id),
-  period INTEGER NOT NULL,
-  basis TEXT NOT NULL,
-  date TEXT NOT NULL,
-  made INTEGER NOT NULL,
-  state TEXT NOT NULL CHECK(state IN ({_listed(State)})),
-  groups BLOB NOT NULL,
-  verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1)),
-  PRIMARY KEY(version,period,basis)
-) STRICT, WITHOUT ROWID""",
-    "ahead_checked": _AHEAD_LEGACY["ahead_checked"],
+SCHEMA |= _AHEAD
+_BEFORE_VERIFIED = dict(SCHEMA)
+_AHEAD_V1 = _AHEAD
+# verified：固定的組合提交之後，確認當時還沒截止，才算數。
+_AHEAD = _AHEAD | {
+    "ahead": _AHEAD["ahead"].replace(
+        "  PRIMARY KEY(version,period,basis)",
+        "  verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1)),\n"
+        "  PRIMARY KEY(version,period,basis)",
+    ),
     "ahead_fixed": """CREATE TRIGGER ahead_fixed BEFORE UPDATE ON ahead
 WHEN (NEW.version,NEW.period,NEW.basis,NEW.date,NEW.made,NEW.state,NEW.groups)
   IS NOT (OLD.version,OLD.period,OLD.basis,OLD.date,OLD.made,OLD.state,OLD.groups)
-  OR OLD.verified=NEW.verified BEGIN
+  OR NEW.verified<OLD.verified BEGIN
   SELECT RAISE(ABORT,'事前固定的組合不能修改');
 END""",
-    "ahead_kept": _AHEAD_LEGACY["ahead_kept"],
 }
-SCHEMA.update(_AHEAD)
 _GUARDS = {
+    # 看過的最晚系統時間。
     "clock_guard": """CREATE TABLE clock_guard(
   singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-  max_wall INTEGER NOT NULL CHECK(max_wall>=0),
-  boot_id TEXT,
-  continuous_ns INTEGER CHECK(continuous_ns IS NULL OR continuous_ns>=0)
+  max_wall INTEGER NOT NULL
 ) STRICT""",
-    "pending_conflict": f"""CREATE TABLE pending_conflict(
-  category TEXT NOT NULL CHECK(category IN ({_listed(CATEGORIES)})),
-  period INTEGER NOT NULL CHECK(period>0),
-  stored_date TEXT,
-  stored_outcome INTEGER,
-  options TEXT NOT NULL CHECK(json_valid(options) AND json_type(options)='array'),
-  fixed INTEGER NOT NULL CHECK(fixed IN (0,1)),
-  PRIMARY KEY(category,period),
-  CHECK((stored_date IS NULL)=(stored_outcome IS NULL))
+    # 同一期有不同內容、還沒有選定的，讓另一個程序的畫面也看得到。
+    "pending_conflict": """CREATE TABLE pending_conflict(
+  category TEXT NOT NULL,
+  period INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  PRIMARY KEY(category,period)
 ) STRICT, WITHOUT ROWID""",
 }
-SCHEMA |= _GUARDS
+SCHEMA |= _AHEAD | _GUARDS
+
+CLOCK_TOLERANCE = 60
+"""自動校時的小幅回調不算倒退（秒）。"""
 
 SAME_BASIS = (
     "a.version=r.version AND a.period=r.period AND a.basis=(SELECT q.fingerprint FROM period q "
@@ -308,13 +282,6 @@ class Awaited(NamedTuple):
         return datetime.now(UTC) < closes_at(self.date)
 
 
-def _target_open(target: Awaited) -> bool:
-    try:
-        return target.open
-    except (TypeError, ValueError):
-        return False
-
-
 def _check(category: str, period: int, groups: Iterable[int]) -> None:
     for group in groups:
         if not is_valid(category, group):
@@ -339,165 +306,80 @@ def _structure(db: sqlite3.Connection) -> dict[str, str]:
     return dict(db.execute("SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL"))
 
 
-def _boot_id() -> str | None:
-    if sys.platform == "darwin":
-        try:
-            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-            libc.sysctlbyname.argtypes = (
-                ctypes.c_char_p,
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.c_size_t),
-                ctypes.c_void_p,
-                ctypes.c_size_t,
-            )
-            libc.sysctlbyname.restype = ctypes.c_int
-            size = ctypes.c_size_t(128)
-            value = ctypes.create_string_buffer(size.value)
-            result = libc.sysctlbyname(
-                b"kern.bootsessionuuid", value, ctypes.byref(size), None, ctypes.c_size_t(0)
-            )
-        except (OSError, AttributeError):
-            return None
-        return value.value.decode("ascii", errors="strict") if result == 0 else None
-    if sys.platform.startswith("linux"):
-        try:
-            return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        except OSError:
-            return None
-    return None
+_PROBLEMS = (
+    (("locked", "busy"), "正在被其他程式使用，請等它結束後再試一次"),
+    (("disk is full",), "寫不進去：磁碟空間不足。原有資料已保留，請騰出空間後再試一次"),
+    (("readonly", "permission"), "寫不進去：沒有權限。請確認 data/ 的權限後再試一次"),
+)
 
 
-def _continuous_ns() -> int | None:
-    """取得包含睡眠時間的單調時鐘；平台沒有時就回報未知。"""
-    if sys.platform == "darwin":
-        try:
-            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-            libc.clock_gettime_nsec_np.argtypes = (ctypes.c_int,)
-            libc.clock_gettime_nsec_np.restype = ctypes.c_uint64
-            return int(libc.clock_gettime_nsec_np(time.CLOCK_MONOTONIC_RAW))
-        except (OSError, AttributeError):
-            return None
-    if hasattr(time, "CLOCK_BOOTTIME"):
-        return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
-    return None
-
-
-def _explain_sqlite(error: sqlite3.OperationalError) -> StoreError | None:
-    text = str(error).lower()
-    code = getattr(error, "sqlite_errorcode", None)
-    if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or "locked" in text or "busy" in text:
-        return StoreError(
-            "正式資料庫目前被其他程式占用，無法寫入。"
-            "請等其他作業或開啟資料庫的程式結束後，再重試一次。"
-        )
-    if code == sqlite3.SQLITE_FULL or "full" in text:
-        return StoreError("磁碟空間不足，資料庫無法寫入。原有資料已保留，請騰出空間後再重試一次。")
-    if (
-        code in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM)
-        or "readonly" in text
-        or "permission" in text
-    ):
-        return StoreError(
-            "沒有寫入正式資料庫的權限。請確認 data/ 資料夾與資料庫檔案權限後再重試一次。"
-        )
-    return None
+@contextmanager
+def _plainly() -> Iterator[None]:
+    """常見的資料庫錯誤改成白話。"""
+    try:
+        yield
+    except sqlite3.OperationalError as error:
+        for words, message in _PROBLEMS:
+            if any(word in str(error) for word in words):
+                raise StoreError(f"資料庫{message}。") from error
+        raise
 
 
 def outdated(path: Path) -> bool:
-    """是不是少了已知可安全補上的資料表。"""
-    try:
-        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
-            return _structure(db) in (_BEFORE_AHEAD, _BEFORE_GUARDS)
-    except sqlite3.OperationalError as error:
-        raise _explain_sqlite(error) or StoreError(f"資料庫無法讀取：{error}") from error
-    except sqlite3.Error as error:
-        raise StoreError(f"資料庫無法讀取：{error}") from error
+    """是不是少了後來新增的表或欄位的舊檔案。"""
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        try:
+            with _plainly():
+                return _structure(db) in (_BEFORE_AHEAD, _BEFORE_VERIFIED)
+        except sqlite3.Error as error:
+            raise StoreError(f"資料庫無法讀取：{error}") from error
 
 
 def upgrade(path: Path) -> None:
-    """替舊檔案補上後來新增的表。只新增，既有的表與內容都不動。"""
-    try:
-        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)) as db:
-            db.isolation_level = None
-            db.execute("BEGIN IMMEDIATE")
-            try:
+    """替舊檔案補上後來新增的表與欄位。既有的內容不動，原本的事前固定照樣算數。"""
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)) as db:
+        db.isolation_level = None
+        try:
+            with _plainly():
+                db.execute("BEGIN IMMEDIATE")
                 structure = _structure(db)
                 if structure == _BEFORE_AHEAD:
-                    for statement in _AHEAD.values():
+                    for statement in (_AHEAD | _GUARDS).values():
                         db.execute(statement)
-                    for statement in _GUARDS.values():
-                        db.execute(statement)
-                elif structure == _BEFORE_GUARDS:
+                elif structure == _BEFORE_VERIFIED:
                     for name in ("ahead_checked", "ahead_fixed", "ahead_kept"):
                         db.execute(f"DROP TRIGGER {name}")
-                    db.execute("ALTER TABLE ahead RENAME TO ahead_v1")
+                    db.execute("ALTER TABLE ahead RENAME TO ahead_old")
                     db.execute(_AHEAD["ahead"])
-                    db.execute(
-                        "INSERT INTO ahead(version,period,basis,date,made,state,groups,verified) "
-                        "SELECT version,period,basis,date,made,state,groups,0 FROM ahead_v1"
-                    )
-                    db.execute("DROP TABLE ahead_v1")
+                    db.execute("INSERT INTO ahead SELECT *,1 FROM ahead_old")
+                    db.execute("DROP TABLE ahead_old")
                     for name in ("ahead_checked", "ahead_fixed", "ahead_kept"):
                         db.execute(_AHEAD[name])
                     for statement in _GUARDS.values():
                         db.execute(statement)
                 db.execute("COMMIT")
-            except BaseException:
-                if db.in_transaction:
-                    with suppress(sqlite3.Error):
-                        db.execute("ROLLBACK")
-                raise
-    except sqlite3.OperationalError as error:
-        raise _explain_sqlite(error) or StoreError(f"資料庫沒有補上新的表：{error}") from error
-    except sqlite3.Error as error:
-        raise StoreError(f"資料庫沒有補上新的表：{error}") from error
+        except sqlite3.Error as error:
+            raise StoreError(f"資料庫沒有補上新的表：{error}") from error
 
 
 class Store:
     def __init__(self, path: Path, *, create: bool = False, read_only: bool = False) -> None:
         """平常只開啟既有的檔案；create 只建立新檔，不會動到已經存在的檔案。"""
         if create:
-            try:
-                path.touch(exist_ok=False)
-            except FileExistsError:
-                raise
-            except OSError as error:
-                if error.errno in (errno.ENOSPC, errno.EDQUOT):
-                    raise StoreError(
-                        "磁碟空間不足，無法建立正式資料庫。請騰出空間後再試一次。"
-                    ) from error
-                if isinstance(error, PermissionError) or error.errno in (
-                    errno.EACCES,
-                    errno.EPERM,
-                    errno.EROFS,
-                ):
-                    raise StoreError(
-                        "沒有權限建立正式資料庫。請確認資料夾權限後再試一次。"
-                    ) from error
-                raise
+            path.touch(exist_ok=False)
         mode = "ro" if read_only else "rw"
-        try:
-            self.db = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True)
-        except sqlite3.OperationalError as error:
-            if explained := _explain_sqlite(error):
-                raise explained from error
-            raise
+        self.db = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True)
         self.db.isolation_level = None
-        self._pending_ahead: list[Awaited] = []
-        try:
+        with _plainly():
             self.db.execute("PRAGMA foreign_keys=ON")
             if create:
                 with self.writing():
                     for statement in SCHEMA.values():
                         self.db.execute(statement)
-            if _structure(self.db) != SCHEMA:
-                self.db.close()
-                raise StoreError("資料庫的結構和目前的程式不同，先停下來確認")
-        except sqlite3.OperationalError as error:
+            structure = _structure(self.db)
+        if structure != SCHEMA:
             self.db.close()
-            if explained := _explain_sqlite(error):
-                raise explained from error
-            raise
+            raise StoreError("資料庫的結構和目前的程式不同，先停下來確認")
 
     def close(self) -> None:
         self.db.close()
@@ -508,36 +390,18 @@ class Store:
         if self.db.in_transaction:
             yield
             return
-        try:
+        with _plainly():
             self.db.execute("BEGIN IMMEDIATE")
-            self._pending_ahead = []
             try:
                 yield
-                self._check_pending_ahead()
-            except BaseException:
+                self.db.execute("COMMIT")  # 別的程式還在讀時，這裡也可能失敗
+            except BaseException as error:
                 if self.db.in_transaction:
                     with suppress(sqlite3.Error):
                         self.db.execute("ROLLBACK")
+                if isinstance(error, sqlite3.IntegrityError):
+                    raise StoreError(str(error)) from error
                 raise
-            self.db.execute("COMMIT")
-        except sqlite3.IntegrityError as error:
-            raise StoreError(str(error)) from error
-        except sqlite3.OperationalError as error:
-            if self.db.in_transaction:
-                with suppress(sqlite3.Error):
-                    self.db.execute("ROLLBACK")
-            if explained := _explain_sqlite(error):
-                raise explained from error
-            raise
-        finally:
-            self._pending_ahead = []
-
-    def _check_pending_ahead(self) -> None:
-        for target in self._pending_ahead:
-            if self.clock_behind() or not _target_open(target):
-                raise StoreError(
-                    f"{target.category} 第 {target.period} 期跨過截止時間，不能算是事前固定"
-                )
 
     def add_periods(self, category: str, periods: Iterable[tuple[int, str, int]]) -> None:
         """依序加入（期號、日期、實際結果）。每期的指紋都接著前一期的指紋算。"""
@@ -666,160 +530,61 @@ class Store:
                 ((version, p, rule, int(success), ways) for p, rule, success, ways in scores),
             )
 
-    def recorded_time(self) -> int | None:
-        """資料庫裡已經記錄的最晚系統時間（秒）。"""
-        (latest,) = self.db.execute("SELECT max(made) FROM ahead").fetchone()
-        return int(latest) if latest is not None else None
-
     def clock_behind(self) -> bool:
-        """以跨睡眠單調時鐘比較持久觀察值，未知或倒退時拒絕固定。"""
-        py_now = int(datetime.now(UTC).timestamp())
-        (sql_now,) = self.db.execute("SELECT unixepoch()").fetchone()
-        observed = max(py_now, int(sql_now))
-        latest_ahead = self.recorded_time() or 0
-        boot_id = _boot_id()
-        continuous = _continuous_ns()
+        """系統時間是不是倒退到已經記錄過的時間之前。重新開機、睡眠與跨日都不受影響。"""
+        (seen,) = self.db.execute(
+            "SELECT max(t) FROM (SELECT max_wall t FROM clock_guard"
+            " UNION ALL SELECT max(made) FROM ahead)"
+        ).fetchone()
+        return seen is not None and datetime.now(UTC).timestamp() < seen - CLOCK_TOLERANCE
+
+    def remember_time(self) -> None:
         with self.writing():
-            row = self.db.execute(
-                "SELECT max_wall,boot_id,continuous_ns FROM clock_guard WHERE singleton=1"
-            ).fetchone()
-            previous = max(latest_ahead, int(row[0]) if row else 0)
-            behind = (
-                min(py_now, int(sql_now)) < previous or boot_id is None or continuous is None
+            self.db.execute(
+                "INSERT INTO clock_guard VALUES(1,?) ON CONFLICT(singleton) "
+                "DO UPDATE SET max_wall=max(max_wall,excluded.max_wall)",
+                (int(datetime.now(UTC).timestamp()),),
             )
-            previous_boot = str(row[1]) if row and row[1] else None
-            previous_continuous = int(row[2]) if row and row[2] is not None else None
-            if row:
-                if (
-                    previous_boot is None
-                    or previous_continuous is None
-                    or boot_id is None
-                    or continuous is None
-                    or boot_id != previous_boot
-                    or continuous < previous_continuous
-                ):
-                    behind = True
-                else:
-                    trusted = previous + (continuous - previous_continuous) // 1_000_000_000
-                    behind = behind or min(py_now, int(sql_now)) < trusted
-            if not behind:
-                self.db.execute(
-                    "INSERT INTO clock_guard(singleton,max_wall,boot_id,continuous_ns) "
-                    "VALUES(1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET "
-                    "max_wall=max(max_wall,excluded.max_wall),boot_id=excluded.boot_id,"
-                    "continuous_ns=excluded.continuous_ns",
-                    (observed, boot_id, continuous),
-                )
-            return behind
+
+    def verify_ahead(self, target: Awaited) -> bool:
+        """固定的組合提交之後才看時間：這時還沒截止，就證明提交發生在截止前。"""
+        if self.clock_behind() or not target.open:
+            return False
+        with self.writing():
+            self.db.execute(
+                "UPDATE ahead SET verified=1 WHERE period=? AND basis=? AND verified=0"
+                " AND version IN (SELECT v.id FROM version v JOIN strategy s ON s.id=v.strategy"
+                " WHERE s.category=?)",
+                (target.period, target.basis, target.category),
+            )
+        return True
+
+    def conflicts(self) -> list[str]:
+        rows = self.db.execute("SELECT content FROM pending_conflict ORDER BY category,period")
+        return [content for (content,) in rows]
+
+    def keep_conflicts(self, rows: Iterable[tuple[str, int, str]]) -> None:
+        with self.writing():
+            self.db.execute("DELETE FROM pending_conflict")
+            self.db.executemany("INSERT INTO pending_conflict VALUES(?,?,?)", rows)
 
     def add_ahead(self, version: int, target: Awaited, state: State, groups: Sequence[int]) -> None:
-        """固定下一期的組合。時間由資料庫填，之後不能修改或刪除。"""
-        owns_transaction = not self.db.in_transaction
-        if owns_transaction and self.clock_behind():
-            raise StoreError(
-                "電腦時間早於資料庫已記錄的時間，或重開機後的連續時鐘無法驗證，"
-                "不能寫入事前固定"
-            )
+        """固定下一期的組合。時間由資料庫填，之後不能修改或刪除。
+
+        包在呼叫端的交易裡時，提交之後要自己呼叫 verify_ahead。
+        """
+        alone = not self.db.in_transaction
         with self.writing():
             if self.clock_behind():
-                raise StoreError(
-                    "電腦時間早於資料庫已記錄的時間，或重開機後的連續時鐘無法驗證，"
-                    "不能寫入事前固定"
-                )
-            if not _target_open(target):
-                raise StoreError(
-                    f"{target.category} 第 {target.period} 期過了截止時間，不能事前固定"
-                )
+                raise StoreError("電腦時間早於資料庫已記錄的時間，不能寫入事前固定")
             _check(target.category, target.period, groups)
-            self._pending_ahead.append(target)
             self.db.execute(
-                "INSERT INTO ahead(version,period,basis,date,made,state,groups,verified) "
-                "VALUES(?,?,?,?,unixepoch(),?,?,0)",
+                "INSERT INTO ahead(version,period,basis,date,made,state,groups) "
+                "VALUES(?,?,?,?,unixepoch(),?,?)",
                 (version, target.period, target.basis, target.date, state, encode(groups)),
             )
-        if owns_transaction and not self.verify_ahead(version, target):
-            raise StoreError(
-                f"{target.category} 第 {target.period} 期的固定紀錄未能在提交後證明仍早於截止時間"
-            )
-
-    def verify_ahead(self, version: int, target: Awaited) -> bool:
-        """提交後再次核對時間，只有仍能證明截止前才把候選固定標為已驗證。"""
-        if self.clock_behind() or not _target_open(target):
-            return False
-        with self.writing():
-            if self.clock_behind() or not _target_open(target):
-                return False
-            self._pending_ahead.append(target)
-            changed = self.db.execute(
-                "UPDATE ahead SET verified=1 WHERE version=? AND period=? AND basis=? "
-                "AND verified=0",
-                (version, target.period, target.basis),
-            )
-        if self.clock_behind() or not _target_open(target):
-            with self.writing():
-                self.db.execute(
-                    "UPDATE ahead SET verified=0 WHERE version=? AND period=? AND basis=? "
-                    "AND verified=1",
-                    (version, target.period, target.basis),
-                )
-            return False
-        return changed.rowcount == 1 or self.db.execute(
-            "SELECT 1 FROM ahead WHERE version=? AND period=? AND basis=? AND verified=1",
-            (version, target.period, target.basis),
-        ).fetchone() is not None
-
-    def pending_conflicts(self) -> tuple[PendingConflict, ...]:
-        rows = self.db.execute(
-            "SELECT category,period,stored_date,stored_outcome,options,fixed "
-            "FROM pending_conflict ORDER BY category,period"
-        )
-        result = []
-        for category, period, day, outcome, encoded, fixed in rows:
-            options = tuple(PendingOption(**item) for item in json.loads(encoded))
-            stored = (str(day), int(outcome)) if day is not None else None
-            result.append(PendingConflict(category, int(period), stored, options, bool(fixed)))
-        return tuple(result)
-
-    def remember_conflicts(self, conflicts: Iterable[PendingConflict]) -> None:
-        with self.writing():
-            for conflict in conflicts:
-                row = self.db.execute(
-                    "SELECT options FROM pending_conflict WHERE category=? AND period=?",
-                    (conflict.category, conflict.period),
-                ).fetchone()
-                options: dict[tuple[str, int, str], PendingOption] = {}
-                if row:
-                    for item in json.loads(row[0]):
-                        option = PendingOption(**item)
-                        options[option.date, option.outcome, option.source] = option
-                for option in conflict.options:
-                    options[option.date, option.outcome, option.source] = option
-                stored = conflict.stored
-                self.db.execute(
-                    "INSERT INTO pending_conflict VALUES(?,?,?,?,?,?) "
-                    "ON CONFLICT(category,period) DO UPDATE SET "
-                    "stored_date=excluded.stored_date,stored_outcome=excluded.stored_outcome,"
-                    "options=excluded.options,fixed=excluded.fixed",
-                    (
-                        conflict.category,
-                        conflict.period,
-                        stored[0] if stored else None,
-                        stored[1] if stored else None,
-                        json.dumps(
-                            [option._asdict() for option in options.values()],
-                            ensure_ascii=False,
-                            sort_keys=True,
-                            separators=(",", ":"),
-                        ),
-                        int(conflict.fixed),
-                    ),
-                )
-
-    def clear_pending_conflict(self, category: str, period: int) -> None:
-        with self.writing():
-            self.db.execute(
-                "DELETE FROM pending_conflict WHERE category=? AND period=?", (category, period)
-            )
+        if alone:
+            self.verify_ahead(target)
 
     def awaited(self, category: str) -> Awaited | None:
         """還沒有實際結果的下一期。不在切換後，或還沒有任何期次時是空的。"""

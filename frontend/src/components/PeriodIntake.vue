@@ -9,7 +9,6 @@ const emit = defineEmits<{ changed: [] }>()
 const busy = ref(false)
 const refused = ref<string | null>(null)
 const latest = computed(() => props.status.intake)
-const hasPendingConflicts = computed(() => (latest.value?.conflicts.length ?? 0) > 0)
 
 async function post(path: string, content?: object) {
   busy.value = true
@@ -71,7 +70,7 @@ async function enter() {
 <template>
   <h2>期次更新</h2>
   <p class="actions">
-    <button type="button" :disabled="busy || hasPendingConflicts" @click="post('/api/update')">
+    <button type="button" :disabled="busy" @click="post('/api/update')">
       {{ busy ? '更新中…' : '更新到最新' }}
     </button>
     <span class="soft">從官方網站取得，也會讀取放在 data/upload/ 的檔案。完成後自動補算。</span>
@@ -116,7 +115,7 @@ async function enter() {
         >{{ form.category === 'P638' ? '第二區' : '另外的號碼' }}
         <input v-model="form.second" name="second" inputmode="numeric" required
       /></label>
-      <button type="submit" :disabled="busy || hasPendingConflicts">加入</button>
+      <button type="submit" :disabled="busy">加入</button>
     </form>
   </details>
 </template>

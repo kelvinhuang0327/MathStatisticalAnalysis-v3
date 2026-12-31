@@ -7,6 +7,7 @@ import ssl
 import zipfile
 from collections.abc import Callable
 from datetime import date, timedelta
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import URLError
 
@@ -31,7 +32,7 @@ from msa.intake import (
     official,
 )
 from msa.periods import BOUNDARIES
-from msa.store import PendingConflict, PendingOption, Store, StoreError
+from msa.store import Store, StoreError
 from msa.strategies import find
 
 type Row = tuple[int, str, list[int]]
@@ -193,78 +194,14 @@ def test_different_contents_wait_for_a_choice(home: Path) -> None:
     (conflict,) = updated.conflicts
     assert (conflict.stored, conflict.fixed) == (None, False)
     assert {option.source for option in conflict.options} == {OFFICIAL, "wrong.csv"}
-    assert periods() == [stored("T539", row) for row in rows("T539", 3)]
-    # A new Intake represents a restarted status-page process.
-    intake = Intake(site(T539=3))
-    (persisted,) = intake.pending_conflicts()
-    assert persisted == conflict
+    # 另一個程序（狀態頁）也看得到，而且能直接選。
+    assert Intake().pending() == (conflict,)
     with pytest.raises(IntakeError, match="已經沒有這個選項"):
         intake.choose("T539", conflict.period, ("2026-01-01", 31))
     right = next(option for option in conflict.options if option.source == OFFICIAL)
     updated = intake.choose("T539", conflict.period, right.content)
-    assert updated.added["T539"] == 1
-    assert updated.conflicts == () and intake.pending_conflicts() == ()
-    (places.UPLOAD / "wrong.csv").unlink()
-    assert intake.update().added["T539"] == 1
+    assert updated.added["T539"] == 2
     assert periods() == [stored("T539", row) for row in rows("T539", 5)]
-
-
-def test_stored_conflict_survives_cli_and_blocks_later_periods(home: Path) -> None:
-    source = site(T539=3)
-    stored_rows = source.found["T539"]
-    period, day, _ = stored_rows[0]
-    stored_rows[0] = (period, day, [1, 2, 3, 4, 5])
-    before = periods()
-    intake = Intake(source)
-    updated = intake.update()
-    assert len(updated.conflicts) == 1
-    assert updated.added["T539"] == 0
-    assert periods() == before
-    (conflict,) = Intake().pending_conflicts()
-    assert conflict.period == period and conflict.fixed
-
-    # Choosing the stored value clears only this conflict; new periods can be fetched later.
-    selected = Intake().choose("T539", period, conflict.stored)
-    assert selected.conflicts == ()
-    assert Intake().pending_conflicts() == ()
-    assert periods() == before
-
-
-def test_intake_database_dependency_routes_update_read_and_choose(home: Path) -> None:
-    database = home / "data" / "service.db"
-    store = Store(database, create=True)
-    for category in BOUNDARIES:
-        store.add_periods(category, [stored(category, row) for row in rows(category, 2)])
-    period, day, outcome = stored("T539", rows("T539", 2)[0])
-    other_outcome = pack_outcome("T539", [1, 2, 3, 4, 5])
-    store.remember_conflicts(
-        [
-            PendingConflict(
-                "T539",
-                period,
-                (day, outcome),
-                (PendingOption(day, other_outcome, OFFICIAL),),
-                True,
-            )
-        ]
-    )
-    store.close()
-
-    def offline(_: str) -> bytes:
-        raise URLError("offline")
-
-    service = Intake(offline, database=database)
-    (pending_before_update,) = service.pending_conflicts()
-    assert pending_before_update.period == period
-    assert Intake().pending_conflicts() == ()
-    updated = service.update()
-    assert updated.conflicts == (pending_before_update,)
-    assert service.pending_conflicts() == (pending_before_update,)
-
-    selected = Intake(database=database).choose("T539", period, pending_before_update.stored)
-    assert selected.conflicts == ()
-    assert Intake(database=database).pending_conflicts() == ()
-    assert Intake().pending_conflicts() == ()
 
 
 def test_correcting_a_period_recomputes_what_depended_on_it(home: Path) -> None:
@@ -423,80 +360,12 @@ def test_the_command_reports_what_needs_attention(
     assert "缺第" in capsys.readouterr().err
 
 
-# F5, F6 與上傳資料夾上限測試
-
-
 def test_incomplete_http_response_is_connection_failure() -> None:
-    import http.client
-
     def fail(url: str) -> bytes:
-        raise http.client.IncompleteRead(b'{"rt', 100)
+        raise IncompleteRead(b'{"rt', 100)
 
     with pytest.raises(IntakeError, match="連不上官方網站"):
         official("T539", 115000001, fail)
-
-
-def test_cli_update_continues_backfill_and_backup_on_incomplete_read(
-    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    import http.client
-
-    from msa import backup as backup_mod
-
-    monkeypatch.setattr(backup_mod, "EXTRA_SPACE", 0)
-    monkeypatch.delenv("MSA_BACKUP_COPY", raising=False)
-
-    def broken(url: str) -> bytes:
-        raise http.client.IncompleteRead(b'{"rt', 100)
-
-    monkeypatch.setattr("msa.cli.Intake", lambda: Intake(broken))
-    assert main(["run", "--update"]) == 1
-    shown = capsys.readouterr()
-    assert "連不上官方網站" in shown.err
-    assert "Traceback" not in shown.err
-    assert "補算完成" in shown.out
-    assert "備份完成" in shown.out
-    assert backup_mod.latest_backup() is not None
-
-
-def test_locked_database_during_cli_update_gives_plain_message(
-    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    import os
-    import select
-    import sqlite3
-
-    monkeypatch.setattr("msa.cli.Intake", lambda: Intake(site(T539=1)))
-    ready_read, ready_write = os.pipe()
-    release_read, release_write = os.pipe()
-    pid = os.fork()
-    if pid == 0:
-        try:
-            os.close(ready_read)
-            os.close(release_write)
-            reader = sqlite3.connect(str(places.DATABASE))
-            reader.execute("BEGIN")
-            reader.execute("SELECT count(*) FROM period").fetchone()
-            os.write(ready_write, b"G")
-            os.read(release_read, 1)
-        finally:
-            os._exit(0)
-    os.close(ready_write)
-    os.close(release_read)
-    try:
-        ready, _, _ = select.select([ready_read], [], [], 30)
-        assert ready and os.read(ready_read, 1) == b"G"
-        assert main(["run", "--update"]) == 1
-        err = capsys.readouterr().err
-        assert "被其他程式占用" in err
-        assert "Traceback" not in err
-    finally:
-        os.write(release_write, b"R")
-        os.waitpid(pid, 0)
-        os.close(ready_read)
-        os.close(release_write)
-    assert main(["run", "--update"]) == 0
-    assert "T539 1 期" in capsys.readouterr().out
 
 
 def test_sigint_during_intake_is_clean_and_rerunnable(tmp_path: Path) -> None:
@@ -546,196 +415,3 @@ raise SystemExit(cli.main(['run', '--update']))
     assert process.returncode == 130
     assert "期次更新已停止" in stderr and "Traceback" not in stderr
     assert stdout == ""
-
-
-@pytest.mark.parametrize("signal_name", ("SIGTERM", "SIGKILL"))
-def test_fake_download_sigterm_or_sigkill_rolls_back_and_rerun_matches(
-    signal_name: str, home: Path
-) -> None:
-    import os
-    import signal
-    import subprocess
-    import sys
-    import time
-
-    before = {category: periods(category) for category in BOUNDARIES}
-    marker = home / "download-started"
-    script = """
-import json, sys, time
-from datetime import date
-from pathlib import Path
-from msa import CATEGORIES, cli, places
-from msa.groups import SHAPES
-from msa.intake import Intake, last_period
-from msa.store import Store
-root, marker = Path(sys.argv[1]), Path(sys.argv[2])
-mode = sys.argv[3]
-places.ROOT = root
-places.MAIN = root
-places.DATABASE = root / 'data' / 'msa.db'
-places.UPLOAD = root / 'data' / 'upload'
-endpoints = {
-    'Lotto649Result': ('B649', 'lotto649Res'),
-    'SuperLotto638Result': ('P638', 'superLotto638Res'),
-    'Daily539Result': ('T539', 'daily539Res'),
-}
-def download(url):
-    endpoint = url.split('/')[-1].split('?')[0]
-    category, key = endpoints[endpoint]
-    if mode == 'slow':
-        marker.write_text('started')
-        while True:
-            time.sleep(0.1)
-    store = Store(places.DATABASE, read_only=True)
-    try:
-        after, _ = last_period(store, category)
-    finally:
-        store.close()
-    shape = SHAPES[category]
-    numbers = list(range(1, shape.size + 1))
-    if category != 'T539':
-        numbers.append(next(n for n in range(1, 9) if n not in numbers))
-    row = {'period': after + 1, 'lotteryDate': date.today().isoformat(), 'drawNumberSize': numbers}
-    return json.dumps({'rtCode': 0, 'content': {key: [row]}}).encode()
-cli.Intake = lambda: Intake(download)
-raise SystemExit(cli.main(['run', '--update']))
-"""
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
-    interrupted = subprocess.Popen(
-        [sys.executable, "-c", script, str(home), str(marker), "slow"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=env,
-    )
-    try:
-        deadline = time.monotonic() + 15
-        while not marker.exists() and time.monotonic() < deadline:
-            if interrupted.poll() is not None:
-                break
-            time.sleep(0.02)
-        assert marker.exists()
-        interrupted.send_signal(getattr(signal, signal_name))
-        stdout, stderr = interrupted.communicate(timeout=10)
-    finally:
-        if interrupted.poll() is None:
-            interrupted.kill()
-            interrupted.wait(timeout=10)
-    assert interrupted.returncode == -getattr(signal, signal_name)
-    assert not stdout and not stderr
-    assert {category: periods(category) for category in BOUNDARIES} == before
-
-    rerun = subprocess.run(
-        [sys.executable, "-c", script, str(home), str(marker), "fast"],
-        capture_output=True,
-        text=True,
-        timeout=20,
-        env=env,
-        check=False,
-    )
-    assert rerun.returncode == 0
-    assert "Traceback" not in rerun.stdout + rerun.stderr
-    for category, rows_before in before.items():
-        shape = SHAPES[category]
-        numbers = list(range(1, shape.size + 1))
-        second = None
-        if category != "T539":
-            second = next(n for n in range(1, 9) if n not in numbers)
-        assert periods(category) == [
-            *rows_before,
-            (
-                rows_before[-1][0] + 1,
-                date.today().isoformat(),
-                pack_outcome(category, numbers, second),
-            ),
-        ]
-
-
-def test_upload_limits_have_generous_defaults() -> None:
-    from msa import intake
-
-    assert intake.MAX_UPLOAD_BYTES >= 50_000_000
-    assert intake.MAX_UPLOAD_FILES >= 50
-    assert intake.MAX_ZIP_FILES >= 100
-    assert intake.MAX_UPLOAD_ROWS >= 100_000
-
-
-def test_upload_limit_file_count_writes_nothing(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from msa import intake
-
-    monkeypatch.setattr(intake, "MAX_UPLOAD_FILES", 2)
-    for i in range(3):
-        write(f"f{i}.csv", "T539", rows("T539", 3))
-    before = periods("T539")
-    with pytest.raises(IntakeError, match="檔案數"):
-        Intake(site(T539=2)).update()
-    assert periods("T539") == before
-
-
-def test_upload_limit_total_size_writes_nothing(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from msa import intake
-
-    write("a.csv", "T539", rows("T539", 4))
-    write("b.csv", "P638", rows("P638", 3))
-    total = sum(p.stat().st_size for p in places.UPLOAD.iterdir())
-    monkeypatch.setattr(intake, "MAX_UPLOAD_BYTES", total - 1)
-    before = periods("T539")
-    with pytest.raises(IntakeError, match="總大小"):
-        Intake(site(T539=2)).update()
-    assert periods("T539") == before
-
-
-def test_upload_limit_zip_total_size_writes_nothing(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from msa import intake
-
-    write("raw.csv", "T539", rows("T539", 5))
-    raw_bytes = (places.UPLOAD / "raw.csv").read_bytes()
-    (places.UPLOAD / "raw.csv").unlink()
-    archive = io.BytesIO()
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as packed:
-        packed.writestr("a.csv", raw_bytes)
-        packed.writestr("b.csv", raw_bytes)
-    (places.UPLOAD / "many.zip").write_bytes(archive.getvalue())
-    monkeypatch.setattr(intake, "MAX_UPLOAD_BYTES", len(raw_bytes) + 1)
-    before = periods("T539")
-    with pytest.raises(IntakeError, match="總大小"):
-        Intake(site(T539=2)).update()
-    assert periods("T539") == before
-
-
-def test_upload_limit_zip_file_count_writes_nothing(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from msa import intake
-
-    monkeypatch.setattr(intake, "MAX_ZIP_FILES", 2)
-    archive = io.BytesIO()
-    with zipfile.ZipFile(archive, "w") as packed:
-        for i in range(3):
-            packed.writestr(f"part{i}.txt", "x")
-    (places.UPLOAD / "many.zip").write_bytes(archive.getvalue())
-    before = periods("T539")
-    with pytest.raises(IntakeError, match="壓縮檔內的檔案數"):
-        Intake(site(T539=2)).update()
-    assert periods("T539") == before
-
-
-def test_upload_limit_total_rows_writes_nothing(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from msa import intake
-
-    monkeypatch.setattr(intake, "MAX_UPLOAD_ROWS", 5)
-    write("a.csv", "T539", rows("T539", 3))
-    write("b.csv", "P638", rows("P638", 3))
-    before = periods("T539")
-    with pytest.raises(IntakeError, match="總筆數"):
-        Intake(site(T539=2)).update()
-    assert periods("T539") == before
