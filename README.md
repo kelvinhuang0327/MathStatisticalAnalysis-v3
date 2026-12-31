@@ -96,6 +96,7 @@ MSA_VERIFY=2 uv run --frozen pytest tests/test_strategies_real.py
 - 名稱與執行方式登記在 `catalog.py`。結構版（`_layout`）與期序修正版（`__source_order_v1`）由名稱結尾決定，不用另外登記。
 - 已知最好的排法在 `tables/layouts.json`，三個類別都在同一個檔案。換了排法，結構版的結果就會改變。
 - 演算法是從舊系統原樣搬來的，奇怪的地方也照留。要改就登記成新的策略，不改原來的，否則存好的結果會對不上。
+- 程式註解裡的來源檔案（`LotteryNewMeraged/…`，或 donor commit `49a25eff…`）都在 GitHub 的 [number-pattern-research](https://github.com/kelvinhuang0327/number-pattern-research)，用註解寫的 commit 查。這裡只留出處，執行時不讀那個程式庫，也不需要在電腦上保留舊的 `LotteryNew` 資料夾。
 
 ## 目錄
 
