@@ -123,6 +123,15 @@ def make_backup() -> int:
         print("備份已停止。前一份備份不受影響。", file=sys.stderr)
         return 130
     print(format_backup(result))
+    if result.copied:
+        print("已另存一份並核對內容。")
+    if result.copy_error:
+        if result.copied:
+            print(f"清理舊的另存備份失敗：{result.copy_error}新的一份已存好。", file=sys.stderr)
+        else:
+            text = f"另存失敗：{result.copy_error}本機備份已完成，不受影響。"
+            print(text, file=sys.stderr)
+        return 1
     return 0
 
 

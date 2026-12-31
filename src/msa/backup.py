@@ -39,6 +39,70 @@ EXTRA_SPACE = 32 * 1024 * 1024
 BACKUP_PATTERN = "msa-*.db.gz"
 BACKUP_NAME = re.compile(r"msa-\d{8}-\d{6}\.db\.gz")
 RCLONE_TIMEOUT = 600.0
+RCLONE_ACTIONS = {
+    "copy": "複製到目的地",
+    "check": "核對目的地的內容",
+    "lsf": "讀取目的地的清單",
+    "deletefile": "刪除舊備份",
+    "copyto": "從目的地取回備份",
+}
+# 依序比對 rclone 的錯誤輸出（小寫）。只顯示右邊的說明：原文會帶出目的地名稱與帳號。
+RCLONE_REASONS = (
+    (("immutable file modified",), "已有同名但內容不同的備份，沒有覆蓋"),
+    (("contents differ", "sizes differ"), "內容和本機備份不同"),
+    (("failed to authenticate decrypted block",), "內容已損壞，或加密密碼不對"),
+    (("didn't find section in config file",), "找不到這個目的地的 rclone 設定"),
+    (
+        ("x509:", "failed to verify certificate"),
+        "連線的憑證不被信任，可能是網路在攔截加密連線",
+    ),
+    (
+        (
+            "dial tcp",
+            "no such host",
+            "connection refused",
+            "connection reset",
+            "network is unreachable",
+            "i/o timeout",
+            "tls handshake timeout",
+        ),
+        "網路連不上",
+    ),
+    (
+        (
+            "invalid_grant",
+            "couldn't fetch token",
+            "empty token found",
+            "error 401",
+            "401 unauthorized",
+            "invalid credentials",
+        ),
+        "登入已失效，要重新登入 rclone",
+    ),
+    (
+        (
+            "no space left on device",
+            "quota has been exceeded",
+            "quota exceeded",
+            "quotaexceeded",
+            "insufficient storage",
+        ),
+        "空間或配額不足",
+    ),
+    (
+        (
+            "permission denied",
+            "operation not permitted",
+            "read-only file system",
+            "access denied",
+            "accessdenied",
+            "error 403",
+            "403 forbidden",
+        ),
+        "沒有權限",
+    ),
+    (("directory not found",), "找不到目的地的資料夾"),
+)
 
 
 class BackupError(Exception):
@@ -60,6 +124,8 @@ class BackupResult(NamedTuple):
     size: int
     skipped: bool
     timings: BackupTimings
+    copied: bool = False  # 已另存到 MSA_BACKUP_COPY，內容也核對過
+    copy_error: str | None = None  # 另存或清理舊備份失敗的原因；本機備份不受影響
 
 
 class RestoreTimings(NamedTuple):
@@ -124,6 +190,14 @@ def _rclone_destination(folder: str, name: str) -> str:
     return f"{folder.rstrip('/')}/{name}"
 
 
+def _rclone_reason(stderr: str, code: int) -> str:
+    text = stderr.lower()
+    for phrases, reason in RCLONE_REASONS:
+        if any(phrase in text for phrase in phrases):
+            return reason
+    return f"原因不明（rclone 結束代碼 {code}）"
+
+
 def _run_rclone(args: list[str], deadline: float) -> str:
     executable = shutil.which("rclone")
     if executable is None:
@@ -136,22 +210,24 @@ def _run_rclone(args: list[str], deadline: float) -> str:
         process = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             text=True,
+            errors="replace",
             start_new_session=True,
         )
     except OSError:
         raise BackupError("無法啟動 rclone。") from None
     try:
-        stdout, _ = process.communicate(timeout=remaining)
+        stdout, stderr = process.communicate(timeout=remaining)
     except subprocess.TimeoutExpired:
         _stop_rclone(process)
         raise BackupError("rclone 作業超過 10 分鐘。") from None
     except KeyboardInterrupt:
         _stop_rclone(process)
-        raise BackupError("rclone 作業已由使用者停止。") from None
+        raise
     if process.returncode:
-        raise BackupError(f"rclone {args[0]} 失敗。")
+        reason = _rclone_reason(stderr or "", process.returncode)
+        raise BackupError(f"{RCLONE_ACTIONS[args[0]]}時出錯：{reason}。")
     return stdout or ""
 
 
@@ -171,21 +247,37 @@ def _remote_backups(folder: str, deadline: float) -> list[str]:
     return sorted(name for name in output.splitlines() if BACKUP_NAME.fullmatch(name))
 
 
-def _copy_backup_out(archive: Path) -> None:
-    destination = os.environ.get("MSA_BACKUP_COPY")
-    if not destination:
-        return
+def _copy_and_check(archive: Path, folder: str, deadline: float) -> None:
+    only = ["--include", archive.name, str(archive.parent), folder]
+    # 單檔的 copyto 不理會 --immutable，會蓋掉同名的檔案，所以用 copy。
+    # --size-only：大小相同就不傳，修改時間不同也不算衝突；內容是否相同由下一步判定。
+    _run_rclone(["copy", "--immutable", "--size-only", *only], deadline)
+    # --download：加密的目的地沒有可比的雜湊，不下載就只會比大小。
+    _run_rclone(["check", "--one-way", "--download", *only], deadline)
+
+
+def _remove_old_copies(saved: str, folder: str, deadline: float) -> None:
+    for name in _remote_backups(folder, deadline)[:-3]:
+        if name != saved:  # 目的地有檔名更新的備份時，剛存的這份也不能刪
+            _run_rclone(["deletefile", _rclone_destination(folder, name)], deadline)
+
+
+def _save_copy(archive: Path) -> tuple[bool, str | None]:
+    """另存一份，回傳（是否已存好並核對，失敗原因）。本機備份已經完成，所以失敗不往外拋。"""
+    folder = os.environ.get("MSA_BACKUP_COPY")
+    if not folder:
+        return False, None
     deadline = time.monotonic() + RCLONE_TIMEOUT
-    remote_archive = _rclone_destination(destination, archive.name)
-    _run_rclone(["copyto", "--immutable", str(archive), remote_archive], deadline)
-    _run_rclone(
-        ["check", "--one-way", "--include", archive.name, str(archive.parent), destination],
-        deadline,
-    )
-    names = _remote_backups(destination, deadline)
-    obsolete = names[:-3]
-    for name in obsolete:
-        _run_rclone(["deletefile", _rclone_destination(destination, name)], deadline)
+    saved = False
+    try:
+        _copy_and_check(archive, folder, deadline)
+        saved = True
+        _remove_old_copies(archive.name, folder, deadline)
+    except BackupError as error:
+        return saved, str(error)
+    except KeyboardInterrupt:
+        return saved, "已由使用者停止。"
+    return True, None
 
 
 def _restore_remote_backup(folder: str, work: Path, deadline: float) -> Path:
@@ -403,7 +495,10 @@ def backup(
     work: Path | None = None,
     now: Callable[[], datetime] | None = None,
 ) -> BackupResult:
-    """備份正式資料庫。任何一步失敗，前一份備份都會完整保留。"""
+    """備份正式資料庫。任何一步失敗，前一份備份都會完整保留。
+
+    本機備份完成後才另存；另存失敗不會拋出，原因在結果的 copy_error。
+    """
     started = time.monotonic()
     src = places.DATABASE if source is None else source
     dest_dir = places.backup_folder() if destination is None else destination
@@ -430,10 +525,10 @@ def backup(
             latest = latest_backup(dest_dir)
             if latest is not None and _same_as_latest(copy_sha, latest):
                 _clean_work(folder)
-                _copy_backup_out(latest)
                 total = time.monotonic() - started
                 timings = BackupTimings(t_copy, 0.0, 0.0, 0.0, 0.0, 0.0, total)
-                return BackupResult(latest, latest.stat().st_size, True, timings)
+                size = latest.stat().st_size
+                return BackupResult(latest, size, True, timings, *_save_copy(latest))
 
             stamp = (now() if now else datetime.now(TAIPEI)).astimezone(TAIPEI)
             name = f"msa-{stamp.strftime('%Y%m%d-%H%M%S')}.db.gz"
@@ -458,14 +553,13 @@ def backup(
             published = places.publish_backup(staged_gz, name, dest_dir)
             t_publish = time.monotonic() - t0
             size = published.stat().st_size
-            _copy_backup_out(published)
+            total = time.monotonic() - started
+            saved = _save_copy(published)
         finally:
             _clean_work(folder)
 
-    timings = BackupTimings(
-        t_copy, t_compress, t_decompress, t_quick, t_verify, t_publish, time.monotonic() - started
-    )
-    return BackupResult(published, size, False, timings)
+    timings = BackupTimings(t_copy, t_compress, t_decompress, t_quick, t_verify, t_publish, total)
+    return BackupResult(published, size, False, timings, *saved)
 
 
 def restore(
