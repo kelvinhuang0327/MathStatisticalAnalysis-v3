@@ -9,7 +9,15 @@ from functools import cache
 
 from msa.groups import SHAPES, pack
 from msa.periods import Phase, phase
-from msa.strategies.base import Draw, InsufficientHistory, Numbers, Target
+from msa.strategies.b649.stream_consensus import StreamConsensus
+from msa.strategies.base import (
+    Draw,
+    InsufficientHistory,
+    NoGroups,
+    Numbers,
+    StrategyError,
+    Target,
+)
 from msa.strategies.catalog import ENTRIES, KEEP_IF_EQUAL, NEWEST_FIRST, PRESERVE_NUMBERS
 from msa.strategies.methods import Layout, Method, SourceOrder
 
@@ -58,11 +66,28 @@ def pick_all(
     def run(category: str, method: Method) -> tuple[Numbers, ...]:
         if method not in known:
             try:
-                if len(history) < method.min_history:
+                if isinstance(method, StreamConsensus):
+                    outputs: list[tuple[Numbers, ...]] = []
+                    group_counts: list[int] = []
+                    for name in method.member_names:
+                        member = find(category, name)
+                        try:
+                            outputs.append(run(category, member.method))
+                        except _BROKEN:
+                            raise
+                        except InsufficientHistory as error:
+                            raise InsufficientHistory(f"{name}：{error}") from error
+                        except Exception as error:
+                            if isinstance(error, NoGroups):
+                                raise NoGroups(f"{name}：{error}") from error
+                            raise StrategyError(f"{name}：失敗：{error}") from error
+                        group_counts.append(member.groups)
+                    known[method] = method.combine(outputs, group_counts)
+                elif len(history) < method.min_history:
                     raise InsufficientHistory(
                         f"需要 {method.min_history} 期，只有 {len(history)} 期"
                     )
-                if isinstance(method, Layout):
+                elif isinstance(method, Layout):
                     known[method] = method.arrange(category, run(category, method.parent))
                 else:
                     known[method] = method.pick(category, history, target)

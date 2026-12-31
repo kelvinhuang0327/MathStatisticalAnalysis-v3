@@ -26,6 +26,18 @@ FUTURE: dict[str, dict[str, str]] = {
 }
 """參數本身用到未來資料的策略，以及依據。"""
 
+LATE_SELECTION: dict[str, dict[str, str]] = {
+    "B649": {
+        "b649_11_stream_equal_weight_number_consensus_v1": (
+            "11 個策略名單於 2026-09-10 定案，晚於挑選期終點 115000011，"
+            "沒有記錄當時只使用挑選期終點以前資料選出名單的依據"
+        ),
+    },
+    "P638": {},
+    "T539": {},
+}
+"""保留結果但不給名次的晚定案策略。"""
+
 USES: dict[str, dict[str, tuple[str, ...]]] = {
     "B649": {
         "legacy_biglotto__predict_biglotto_elite7__eb46a9856446__disjoint_repair_v1": (
@@ -45,6 +57,8 @@ USES: dict[str, dict[str, tuple[str, ...]]] = {
 def no_rank_reason(category: str, name: str) -> str | None:
     """不能有名次的原因；空的代表可以排名。"""
     name = name.removesuffix(LAYOUT).removesuffix(SOURCE_ORDER)
+    if why := LATE_SELECTION[category].get(name):
+        return f"參數用到未來資料：{why}"
     if why := FUTURE[category].get(name):
         return f"參數用到未來資料：{why}"
     for used in USES[category].get(name, ()):

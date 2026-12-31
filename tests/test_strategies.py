@@ -16,8 +16,9 @@ import pytest
 
 from msa.chance import exact_ways
 from msa.groups import SHAPES, is_valid, pack, unpack
-from msa.strategies import LAYOUT, Strategy, find, pick_selection
+from msa.strategies import LAYOUT, Strategy, find, pick_all, pick_selection
 from msa.strategies.b649 import switch_r9
+from msa.strategies.b649.stream_consensus import MEMBER_NAMES, StreamConsensus
 from msa.strategies.base import (
     Draw,
     InsufficientHistory,
@@ -25,6 +26,7 @@ from msa.strategies.base import (
     NoGroups,
     Numbers,
     RejectPrediction,
+    StrategyError,
     Target,
 )
 from msa.strategies.catalog import ADDED, ENTRIES
@@ -72,6 +74,7 @@ def outcome(strategy: Strategy, rows: tuple[Draw, ...], at: int) -> tuple[int, .
 # 各檔案裡全部策略的結果摘要，由舊系統的程式算出。改了演算法就會不同，不能只更新數字。
 EXPECTED = {
     "B649": {
+        "b649.stream_consensus": "655d46a57eae",
         "b649.2bet_hedging": "f980b1494dca",
         "b649.anti_consensus": "44644e2f1e62",
         "b649.apriori": "c2dfa7b43403",
@@ -382,6 +385,131 @@ def test_added_strategies_can_be_computed() -> None:
             assert find(category, name.removesuffix(LAYOUT)).groups > 0
 
 
+STREAM_CONSENSUS = "b649_11_stream_equal_weight_number_consensus_v1"
+
+
+def test_stream_consensus_members_and_old_system_summary() -> None:
+    """30 constructed periods match the frozen canonical-consensus implementation."""
+    assert MEMBER_NAMES == (
+        "b649_new_horizon_minimax_disagreement_r1",
+        "biglotto_deviation_2bet",
+        "biglotto_social_wisdom_anti_popularity",
+        "legacy_biglotto__graph_predictor__cd70713a5709",
+        "legacy_biglotto__hpsb_optimizer__cf5cd7d971e8",
+        "legacy_biglotto__pure_cold_predict__9e89f2b41add",
+        "legacy_biglotto__test_asm__d39a233a4c75",
+        "legacy_biglotto__test_ces__78d17c530ab8",
+        "legacy_biglotto__test_ecp__c9d5ac6decdd",
+        "legacy_biglotto__test_mwsc__ba37643d6a3b",
+        "legacy_biglotto__test_tme__f3bb5106dfe3",
+    )
+    rows = draws("B649", 230)
+    consensus = find("B649", STREAM_CONSENSUS)
+    result = [outcome(consensus, rows, at) for at in range(200, 230)]
+    assert digest(result) == "8151ec125730"
+
+
+def _combine_stream_choices(choices: tuple[tuple[int, ...], ...]) -> Numbers:
+    members = tuple(find("B649", name) for name in MEMBER_NAMES)
+    outputs = tuple(tuple((1, 2, 3, 4, 5, number) for number in stream) for stream in choices)
+    method = find("B649", STREAM_CONSENSUS).method
+    assert isinstance(method, StreamConsensus)
+    return method.combine(outputs, tuple(member.groups for member in members))[0]
+
+
+def test_stream_consensus_averages_each_members_ticket_positions() -> None:
+    """Changing 6/k to one point per ticket would select 7 instead of 6."""
+    choices = (
+        (6, 6),
+        (6,),
+        (6,),
+        (6,),
+        (7,),
+        (7,),
+        (7, 7, 7),
+        (6, 7, 7),
+        (6, 7, 7),
+        (6, 7, 7),
+        (6, 6, 7),
+    )
+    assert _combine_stream_choices(choices) == (1, 2, 3, 4, 5, 6)
+
+
+def test_stream_consensus_breaks_ties_by_ascending_number() -> None:
+    choices = (
+        (6, 7),
+        (6,),
+        (6,),
+        (6,),
+        (7,),
+        (7,),
+        (6, 7, 7),
+        (6, 7, 7),
+        (6, 7, 7),
+        (6, 7, 7),
+        (6, 6, 7),
+    )
+    assert _combine_stream_choices(choices) == (1, 2, 3, 4, 5, 6)
+
+
+def test_stream_consensus_warms_up_with_the_member_that_needs_more_history() -> None:
+    rows = draws("B649", 200)
+    consensus = find("B649", STREAM_CONSENSUS)
+    assert consensus.min_history == max(find("B649", name).min_history for name in MEMBER_NAMES)
+    with pytest.raises(InsufficientHistory, match=MEMBER_NAMES[0]):
+        consensus.pick(rows[:-1], Target(rows[-1].draw, rows[-1].date))
+
+
+def test_stream_consensus_reports_member_without_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    name = MEMBER_NAMES[2]
+    adapter = find("B649", name).method.adapter
+
+    def no_groups(*_: object) -> tuple[Numbers, ...]:
+        raise NoGroups("這一期不出組合")
+
+    monkeypatch.setattr(adapter, "pick", no_groups)
+    rows = draws("B649", 230)
+    with pytest.raises(NoGroups, match=name):
+        find("B649", STREAM_CONSENSUS).pick(rows[:-1], Target(rows[-1].draw, rows[-1].date))
+
+
+def test_stream_consensus_reports_member_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    name = MEMBER_NAMES[2]
+    adapter = find("B649", name).method.adapter
+
+    def failed(*_: object) -> tuple[Numbers, ...]:
+        raise RuntimeError("測試失敗")
+
+    monkeypatch.setattr(adapter, "pick", failed)
+    rows = draws("B649", 230)
+    with pytest.raises(StrategyError, match=name):
+        find("B649", STREAM_CONSENSUS).pick(rows[:-1], Target(rows[-1].draw, rows[-1].date))
+
+
+def test_stream_consensus_reuses_members_already_computed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    name = MEMBER_NAMES[2]
+    member = find("B649", name)
+    adapter = member.method.adapter
+    original = adapter.pick
+    calls = 0
+
+    def counted(*args: object) -> tuple[Numbers, ...]:
+        nonlocal calls
+        calls += 1
+        return original(*args)
+
+    monkeypatch.setattr(adapter, "pick", counted)
+    rows = draws("B649", 230)
+    target = Target(rows[-1].draw, rows[-1].date)
+    picked = pick_all([member, find("B649", STREAM_CONSENSUS)], rows[:-1], target)
+    assert calls == 1
+    assert len(picked) == 2 and all(not isinstance(result, Exception) for result in picked)
+
+
 @pytest.mark.parametrize("category", SHAPES)
 def test_best_layouts_are_legal(category: str) -> None:
     shape = SHAPES[category]
@@ -494,6 +622,8 @@ def _programs(category: str, name: str) -> set[int]:
         method = method.parent
     if isinstance(method, Fixed):
         return set()
+    if isinstance(method, StreamConsensus):
+        return set().union(*(_programs(category, member) for member in method.member_names))
     if isinstance(method, Source):
         start = import_module(f"msa.strategies.{method.module}").GENERATE
     else:
@@ -512,7 +642,12 @@ def test_strategies_running_a_listed_program_are_listed() -> None:
     names = {(c, n) for table in (ENTRIES, ADDED) for c, found in table.items() for n in found}
     names |= {(c, name + LAYOUT) for c, name in names if not name.endswith(LAYOUT)}
     using = {key for key in names if _programs(*key) & listed}
-    assert using == {key for key in names if no_rank_reason(*key)}
+    unranked = {key for key in names if no_rank_reason(*key)}
+    assert using <= unranked
+    assert unranked - using == {
+        ("B649", STREAM_CONSENSUS),
+        ("B649", STREAM_CONSENSUS + LAYOUT),
+    }
     assert len([name for _, name in using if not name.endswith(LAYOUT)]) == 8
 
 

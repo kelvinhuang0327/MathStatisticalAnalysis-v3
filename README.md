@@ -149,6 +149,7 @@ MSA_PARALLEL_OLD='舊程式庫的路徑' uv run --frozen pytest -s tests/test_pa
 - 已知最好的排法在 `tables/layouts.json`，三個類別都在同一個檔案。換了排法，結構版的結果就會改變。
 - 新找到的排法加進 `tables/fixed.json`，登記成新的策略，不改 `layouts.json`。
 - 演算法是從舊系統原樣搬來的，奇怪的地方也照留。要改就登記成新的策略，不改原來的，否則存好的結果會對不上。
+- 11 個策略各投一票，每組內每個號碼加上 `6/k` 分，再按分數由高到低、同分號碼由小到大取 6 號；名單晚於挑選期終點定案且沒有記錄選取依據，因此保留結果但不給名次。
 - 程式註解裡的來源檔案（`LotteryNewMeraged/…`，或 donor commit `49a25eff…`）都在 GitHub 的 [number-pattern-research](https://github.com/kelvinhuang0327/number-pattern-research)，用註解寫的 commit 查。這裡只留出處，執行時不讀那個程式庫，也不需要在電腦上保留舊的 `LotteryNew` 資料夾。
 
 ## 目錄
