@@ -53,8 +53,8 @@ const matches = (record: PeriodRecord, number: number) => record.numbers.include
             <td>{{ record.period }}</td>
             <td>
               {{ record.date
-              }}<template v-if="record.recomputed"
-                ><br /><span class="soft">事後重算</span></template
+              }}<template v-if="record.origin"
+                ><br /><span class="soft">{{ record.origin }}</span></template
               >
             </td>
             <td>{{ outcome(record) }}</td>

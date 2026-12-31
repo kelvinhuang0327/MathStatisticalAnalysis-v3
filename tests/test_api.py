@@ -197,8 +197,9 @@ def test_recent_periods_are_marked_and_leave_the_ranking_alone(
     store.close()
 
     records = client.get(f"/api/strategies/{code}/periods").json()["records"]
-    assert [(row["period"], row["recomputed"], row["success"]) for row in records[:3]] == [
-        (first + 1, True, None), (first, True, True), (END, False, records[2]["success"]),
+    assert [(row["period"], row["origin"], row["success"]) for row in records[:3]] == [
+        (first + 1, "事後重算", None), (first, "事後重算", True),
+        (END, None, records[2]["success"]),
     ]  # fmt: skip
     page = client.get(f"/api/strategies/{code}").json()
     note = page["segments"].pop()["note"]

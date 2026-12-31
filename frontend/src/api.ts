@@ -66,7 +66,8 @@ export interface PeriodRecord {
   second: number | null
   state: string
   success: boolean | null
-  recomputed: boolean
+  /** 事前固定或事後重算；挑選期是空的。 */
+  origin: string | null
   groups: {
     numbers: number[]
     second: number | null
@@ -140,6 +141,8 @@ export interface SystemStatus {
     scored: number
     missing: number
     next_period: number | null
+    ahead: number
+    waiting: number
   }[]
   work: { title: string; running: boolean }[]
   backfill: Backfill

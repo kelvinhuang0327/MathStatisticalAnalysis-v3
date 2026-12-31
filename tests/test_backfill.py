@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,11 +18,22 @@ from fastapi.testclient import TestClient
 from msa import backfill as core
 from msa import places
 from msa.api import create_app
-from msa.backfill import BackfillError, History, Progress, Runner, backfill, missing, plan
+from msa.backfill import (
+    BackfillError,
+    History,
+    Progress,
+    Runner,
+    ahead,
+    backfill,
+    missing,
+    plan,
+)
 from msa.cli import main
+from msa.details import find as detail
+from msa.details import records, segments
 from msa.groups import pack_outcome
 from msa.periods import BOUNDARIES
-from msa.store import State, Store
+from msa.store import State, Store, StoreError
 from msa.strategies import find, pick_all
 from msa.strategies.base import Draw, Target
 from msa.strategies.methods import Formula
@@ -105,7 +117,7 @@ def test_a_new_period_only_adds_its_own_results(home: Path) -> None:
     run()
     before = contents()
     store = Store(places.DATABASE)
-    store.add_periods("T539", [(PERIODS[-1] + 1, "2027-01-01", pack_outcome("T539", range(1, 6)))])
+    store.add_periods("T539", [(PERIODS[-1] + 1, "2026-12-01", pack_outcome("T539", range(1, 6)))])
     assert missing(store, "T539") == 3
     store.close()
     assert run()[-1].done == 3
@@ -314,3 +326,163 @@ def test_closing_the_service_stops_the_work(home: Path) -> None:
     with contextlib.suppress(BackfillError):
         run()
     assert len(contents()["result"]) == len(ALLOWED) * 3
+
+
+# 事前固定
+
+
+def add_period(days: int, *, period: int | None = None) -> int:
+    """加入一期，日期是今天的幾天後。這樣就能決定下一期過了截止時間沒有。"""
+    store = Store(places.DATABASE)
+    (last,) = store.db.execute("SELECT max(period) FROM period").fetchone()
+    period = period or last + 1
+    day = (date.today() + timedelta(days)).isoformat()
+    store.add_periods("T539", [(period, day, pack_outcome("T539", range(1, 6)))])
+    store.close()
+    return period
+
+
+def fixed() -> list[tuple[Any, ...]]:
+    store = Store(places.DATABASE, read_only=True)
+    try:
+        return store.db.execute("SELECT * FROM ahead ORDER BY period,version").fetchall()
+    finally:
+        store.close()
+
+
+def test_the_next_period_is_fixed_ahead_and_never_changes(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    last = add_period(1)
+    store = Store(places.DATABASE, read_only=True)
+    target = store.awaited("T539")
+    known = ahead(store, "T539")
+    store.close()
+    assert target and target.period > last and target.open
+    assert known and (known.fixed, known.strategies, known.waiting) == (0, 3, 3)
+
+    total = (len(ALLOWED) + 1) * 3 + 3
+    assert run()[-1] == Progress(total, total, ())
+    rows = fixed()
+    assert [(row[0], row[1], row[2]) for row in rows] == [
+        (version, target.period, target.basis) for version in (1, 2, 3)
+    ]
+    assert {period for _, period, _, _ in contents()["result"]} == {*ALLOWED, last}  # 不當成結果
+    assert run() == [Progress(0, 0, ())]
+    assert fixed() == rows  # 連時間也不變
+
+    assert main(["run", "--backfill"]) == 0
+    line = f"下一期 T539 {target.period}（{target.date}）：3 / 3 個策略已事前固定\n"
+    assert line in capsys.readouterr().out
+
+
+def test_fixed_groups_become_the_result_of_that_period(home: Path) -> None:
+    """下一期有結果之後：重算的組合和事前固定的相同，標成事前固定；其他仍是事後重算。"""
+    first = add_period(1)
+    run()
+    (_, period, *_), *_ = fixed()
+    add_period(2, period=period)
+    assert run()[-1].problems == ()
+    store = Store(places.DATABASE, read_only=True)
+    strategy = detail(store, "T-0001")
+    found = {row.period: row.origin for row in records(store, strategy, 10)}
+    note = segments(store, strategy)[-1].note
+    store.close()
+    assert (found[period], found[first]) == ("事前固定", "事後重算")
+    assert found[BOUNDS.selection_end] is None
+    assert note.startswith("事前固定：完成 1 期，其中達標 ")
+    assert "；事後重算：完成 3 期，其中達標 " in note
+
+
+def test_groups_made_after_the_real_date_do_not_count(home: Path) -> None:
+    """春節加開時，實際日期可能比預定的早。固定的時間要早於實際日期才算。"""
+    add_period(1)
+    run()
+    (_, period, *_), *_ = fixed()
+    add_period(-1, period=period)
+    run()
+    store = Store(places.DATABASE, read_only=True)
+    assert records(store, detail(store, "T-0001"), 1)[0].origin == "事後重算"
+    store.close()
+
+
+def test_nothing_is_fixed_after_the_cutoff(home: Path) -> None:
+    add_period(-10)
+    assert run()[-1].problems == ()
+    assert fixed() == []
+
+
+def test_the_cutoff_passing_while_computing_is_reported(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_period(1)
+    store = Store(places.DATABASE)
+    pieces, _ = plan(store, "T539")
+    history = History(store, "T539")
+    computed = core.compute(history, pieces[0], {})
+    assert computed.ahead
+    target, results = computed.ahead
+    late = computed._replace(ahead=(target._replace(date="2026-01-01"), results))
+    _, problems = core._write(store, late)
+    store.close()
+    assert problems == [f"T539 第 {target.period} 期過了截止時間，沒有全部固定"]
+    assert fixed() == []
+
+
+def test_a_correction_needs_new_groups_and_keeps_the_old_ones(home: Path) -> None:
+    last = add_period(1)
+    run()
+    before = fixed()
+    store = Store(places.DATABASE)
+    store.correct_period("T539", last, date.today().isoformat(), pack_outcome("T539", range(5, 10)))
+    store.close()
+    run()
+    after = fixed()
+    assert len(after) == 6 and set(before) < set(after)
+    assert len({row[2] for row in after}) == 2
+
+
+def test_different_groups_for_the_same_data_are_reported(home: Path) -> None:
+    """用同樣的資料，事後算出來的卻和事前固定的不同：要列出來，也不能算是事前固定。"""
+    add_period(1)
+    store = Store(places.DATABASE)
+    target = store.awaited("T539")
+    assert target
+    wrong = [pack_outcome("T539", range(k + 1, k + 6)) for k in range(2)]
+    store.add_ahead(1, target, State.COMPLETE, wrong)
+    store.close()
+    assert run()[-1].problems == ()
+    add_period(2, period=target.period)
+    message = f"T539 {NAMES[0]}：第 {target.period} 期重算的組合和事前固定的不同"
+    assert run()[-1].problems == (message,)
+    store = Store(places.DATABASE, read_only=True)
+    assert records(store, detail(store, "T-0001"), 1)[0].origin == "事後重算"
+    store.close()
+
+
+def test_the_status_page_counts_the_next_period(home: Path) -> None:
+    add_period(1)
+    client = TestClient(create_app(home, places.DATABASE), base_url="http://127.0.0.1")
+    before = client.get("/api/status").json()["categories"]
+    assert [(item["ahead"], item["waiting"]) for item in before] == [(0, 0), (0, 0), (0, 3)]
+    run()
+    found = client.get("/api/status").json()["categories"][2]
+    assert (found["missing"], found["ahead"], found["waiting"]) == (0, 3, 0)
+    assert found["next_period"] == fixed()[0][1]
+
+
+def test_an_older_database_gets_the_new_table_once(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run()
+    before = contents()
+    store = Store(places.DATABASE)
+    store.db.execute("DROP TABLE ahead")
+    store.close()
+    with pytest.raises(StoreError, match="結構和目前的程式不同"):
+        Store(places.DATABASE)
+    assert main(["run", "--backfill"]) == 0
+    assert "已補上" in capsys.readouterr().out
+    assert contents() == before
+    assert main(["run", "--backfill"]) == 0
+    assert "已補上" not in capsys.readouterr().out

@@ -21,6 +21,16 @@ const old = computed(
 const missing = computed(
   () => data.value?.categories.reduce((sum, item) => sum + item.missing, 0) ?? 0,
 )
+/** 下一期還來得及事前固定的策略。 */
+const waiting = computed(
+  () => data.value?.categories.reduce((sum, item) => sum + item.waiting, 0) ?? 0,
+)
+const remaining = computed(() => {
+  const parts = []
+  if (missing.value) parts.push(`還有 ${missing.value.toLocaleString()} 筆沒有計算`)
+  if (waiting.value) parts.push(`下一期還有 ${waiting.value.toLocaleString()} 個策略沒有事前固定`)
+  return parts.length ? `${parts.join('，')}。只新增，不會改變已有的結果。` : null
+})
 const refused = ref<string | null>(null)
 
 async function change(method: 'POST' | 'DELETE') {
@@ -64,6 +74,8 @@ onUnmounted(() => window.clearTimeout(timer))
             <th scope="col" class="number">啟用的策略</th>
             <th scope="col" class="number">已計分</th>
             <th scope="col" class="number">還沒計算</th>
+            <th scope="col">下一期</th>
+            <th scope="col" class="number">已事前固定</th>
           </tr>
         </thead>
         <tbody>
@@ -75,6 +87,8 @@ onUnmounted(() => window.clearTimeout(timer))
             <td class="number">{{ item.strategies.toLocaleString() }}</td>
             <td class="number">{{ item.scored.toLocaleString() }}</td>
             <td class="number">{{ item.missing.toLocaleString() }}</td>
+            <td>{{ item.next_period ?? '—' }}</td>
+            <td class="number">{{ item.ahead.toLocaleString() }}</td>
           </tr>
         </tbody>
       </table>
@@ -99,18 +113,14 @@ onUnmounted(() => window.clearTimeout(timer))
       </p>
     </template>
     <p v-else class="actions">
-      <button type="button" :disabled="missing === 0" @click="change('POST')">補算</button>
-      <span class="soft">{{
-        missing === 0
-          ? '啟用中的策略每一期都算過了。'
-          : `啟用中的策略還有 ${missing.toLocaleString()} 筆沒有計算。只新增，不會改變已有的結果。`
-      }}</span>
+      <button type="button" :disabled="remaining === null" @click="change('POST')">補算</button>
+      <span class="soft">{{ remaining ?? '啟用中的策略每一期都算過了。' }}</span>
     </p>
     <p v-if="refused ?? data.backfill.error" class="notice" role="alert">
       {{ refused ?? data.backfill.error }}
     </p>
     <template v-if="data.backfill.problems.length">
-      <p class="notice" role="alert">有 {{ data.backfill.problems.length }} 個策略沒有補算：</p>
+      <p class="notice" role="alert">補算時有 {{ data.backfill.problems.length }} 個問題：</p>
       <ul>
         <li v-for="problem in data.backfill.problems" :key="problem">{{ problem }}</li>
       </ul>

@@ -1,5 +1,6 @@
 """每一期屬於哪一段。期號是「年份 × 1000000 + 序號」，可以直接比大小。"""
 
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import NamedTuple
 
@@ -39,3 +40,25 @@ def phase(category: str, period: int) -> Phase:
     if period <= bounds.holdout_end:
         return Phase.HOLDOUT
     return Phase.GAP if period <= bounds.gap_end else Phase.AFTER
+
+
+CUTOFF = "T20:00:00+08:00"
+"""每期的截止時間。實際結果在晚上八點半公布，提早半小時才不會有爭議。"""
+
+_WEEKDAYS = {"B649": {1, 4}, "P638": {0, 3}, "T539": {0, 1, 2, 3, 4, 5}}  # 星期一是 0
+
+
+def following(category: str, period: int, day: str) -> tuple[int, str]:
+    """某一期之後的下一期：（期號、預定日期）。跨年時期號從新一年的 1 開始。
+
+    春節加開時，實際日期會和預定的不同，期號仍然相同。
+    """
+    later = date.fromisoformat(day) + timedelta(1)
+    while later.weekday() not in _WEEKDAYS[category]:
+        later += timedelta(1)
+    first = (later.year - 1911) * 1_000_000 + 1
+    return max(period + 1, first), later.isoformat()
+
+
+def closes_at(day: str) -> datetime:
+    return datetime.fromisoformat(day + CUTOFF)

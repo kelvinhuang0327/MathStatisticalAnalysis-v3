@@ -1,5 +1,6 @@
 """單一策略的詳情：累積走勢、各段期數的狀態、相關策略、逐期紀錄。成績的算法都在 msa.ranking。"""
 
+from enum import StrEnum
 from fractions import Fraction
 from itertools import accumulate
 from typing import NamedTuple
@@ -11,11 +12,16 @@ from msa.groups import unpack
 from msa.naming import method
 from msa.periods import BOUNDARIES, SEALED, Phase
 from msa.rules import mark
-from msa.store import State, Store, decode
+from msa.store import FIXED_AHEAD, State, Store, decode
 
 CURVE_POINTS = 120
 CURVE_SKIPS = 50
 """累積走勢不畫最前面 50 期。期數太少時，達標率會大幅跳動，沒有參考價值。"""
+
+
+class Origin(StrEnum):
+    AHEAD = "事前固定"
+    RECOMPUTED = "事後重算"
 
 
 class DetailError(Exception):
@@ -61,7 +67,7 @@ class Record(NamedTuple):
     state: State
     success: bool | None
     groups: tuple[Group, ...]
-    recomputed: bool  # 事後重算：實際結果出來之後才算的。挑選期全部都是，不另外標
+    origin: Origin | None  # 挑選期全部是事後重算，不另外標
 
 
 _ACTIVE = (
@@ -102,22 +108,36 @@ def curve(store: Store, strategy: Strategy) -> list[Point]:
 
 def segments(store: Store, strategy: Strategy) -> list[Segment]:
     bounds = BOUNDARIES[strategy.category]
-    after = _states(store, strategy, Phase.AFTER)
-    recent = "還沒有結果"
-    if after:
-        (reached,) = store.db.execute(
-            "SELECT coalesce(sum(c.success),0) FROM score c JOIN period p "
-            "ON p.category=? AND p.period=c.period WHERE c.version=? AND p.phase=?",
-            (strategy.category, strategy.version, Phase.AFTER),
-        ).fetchone()
-        recent = f"事後重算：{_counts(after)}，其中達標 {reached:,} 期。不列入排行"
+    recent = [
+        f"{origin}：{_counts(states)}，其中達標 {reached:,} 期"
+        for origin, (states, reached) in _recent(store, strategy).items()
+    ]
+    after = "；".join(recent) + "。不列入排行" if recent else "還沒有結果"
     selection = _counts(_states(store, strategy, Phase.SELECTION)) or "還沒有結果"
     return [
         Segment(Phase.SELECTION, bounds.first, bounds.selection_end, selection),
         Segment(Phase.HOLDOUT, bounds.selection_end + 1, bounds.holdout_end, "封存中，不顯示成績"),
         Segment(Phase.GAP, bounds.holdout_end + 1, bounds.gap_end, "不計算成績"),
-        Segment(Phase.AFTER, bounds.gap_end + 1, None, recent),
+        Segment(Phase.AFTER, bounds.gap_end + 1, None, after),
     ]
+
+
+def _recent(store: Store, strategy: Strategy) -> dict[Origin, tuple[dict[str, int], int]]:
+    """切換後的期數：事前固定與事後重算分開計數。各是（狀態的期數、達標的期數）。"""
+    rows = store.db.execute(
+        f"SELECT {FIXED_AHEAD} AS fixed,r.state,count(*),coalesce(sum(c.success),0) "
+        "FROM result r JOIN period p ON p.category=? AND p.period=r.period "
+        "LEFT JOIN score c ON c.version=r.version AND c.period=r.period "
+        "WHERE r.version=? AND p.phase=? GROUP BY fixed,r.state",
+        (strategy.category, strategy.version, Phase.AFTER),
+    ).fetchall()
+    found = {}
+    for origin in Origin:
+        mine = [row[1:] for row in rows if bool(row[0]) == (origin is Origin.AHEAD)]
+        if mine:
+            states = {state: count for state, count, _ in mine}
+            found[origin] = (states, sum(reached for *_, reached in mine))
+    return found
 
 
 def _states(store: Store, strategy: Strategy, phase: Phase) -> dict[str, int]:
@@ -161,7 +181,7 @@ def records(
     """逐期紀錄，由新到舊。保留期與空窗期不讀取。"""
     sealed = ",".join(f"'{phase}'" for phase in sorted(SEALED))
     rows = store.db.execute(
-        "SELECT p.period,p.date,p.rule,p.outcome,r.state,r.groups,p.phase "
+        f"SELECT p.period,p.date,p.rule,p.outcome,r.state,r.groups,p.phase,{FIXED_AHEAD} "
         "FROM result r JOIN period p "
         f"ON p.category=? AND p.period=r.period WHERE r.version=? AND p.phase NOT IN ({sealed}) "
         "AND (? IS NULL OR p.period<?) ORDER BY p.period DESC LIMIT ?",
@@ -179,11 +199,12 @@ def _record(
     state: str,
     played: bytes,
     phase: str,
+    ahead: int,
 ) -> Record:
     numbers, second = unpack(outcome)
-    recomputed = phase == Phase.AFTER
+    origin = (Origin.AHEAD if ahead else Origin.RECOMPUTED) if phase == Phase.AFTER else None
     if state != State.COMPLETE:
-        return Record(period, date, numbers, second, State(state), None, (), recomputed)
+        return Record(period, date, numbers, second, State(state), None, (), origin)
     groups = decode([played], strategy.groups)
     marks = mark(rule, groups, np.array([outcome], dtype=np.uint64))
     shown = tuple(
@@ -194,4 +215,4 @@ def _record(
         )
     )  # fmt: skip
     won = any(group.success for group in shown)
-    return Record(period, date, numbers, second, State.COMPLETE, won, shown, recomputed)
+    return Record(period, date, numbers, second, State.COMPLETE, won, shown, origin)
