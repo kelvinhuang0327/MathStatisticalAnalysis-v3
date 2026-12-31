@@ -4,10 +4,12 @@
 - 這裡只說明「怎麼算」。哪些策略啟用中，以資料庫為準；新增的策略另外列在 ADDED。
 """
 
+from msa.strategies.b649.stream_consensus import StreamConsensus
 from msa.strategies.methods import Adapter, Fixed, Formula, Method, Seeded, Source
 
 ENTRIES: dict[str, dict[str, Method]] = {
     "B649": {
+        "b649_11_stream_equal_weight_number_consensus_v1": StreamConsensus(),
         "b649_new_horizon_minimax_disagreement_r1": Adapter(
             "b649.horizon_minimax:BigLottoHorizonMinimaxDisagreementAdapter"
         ),
@@ -1194,6 +1196,7 @@ PRESERVE_NUMBERS = {
 # 舊系統登記過、還沒有結果的策略。資料庫裡沒有的話，補算時會先登記並啟用。
 ADDED: dict[str, tuple[str, ...]] = {
     "B649": (
+        "b649_11_stream_equal_weight_number_consensus_v1",
         "biglotto__test_4bet_dcb__3c7e3e661ad8__rank_successor",
         "biglotto__test_4bet_dcb__3c7e3e661ad8__rank_successor_layout",
         "legacy_biglotto__anti_consensus_strategy__a454ddd26cef__source_parity_v1",
