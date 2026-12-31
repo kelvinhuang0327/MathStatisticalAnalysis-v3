@@ -128,19 +128,30 @@ def ahead(store: Store, category: str) -> Ahead | None:
         return None
     strategies, fixed = store.db.execute(
         "SELECT count(*),count(a.version) FROM strategy s JOIN version v ON v.strategy=s.id"
-        " LEFT JOIN ahead a ON a.version=v.id AND a.period=? AND a.basis=?"
+        " LEFT JOIN ahead a ON a.version=v.id AND a.period=? AND a.basis=? AND a.verified=1"
         " WHERE v.active=1 AND s.category=?",
         (target.period, target.basis, category),
     ).fetchone()
     return Ahead(target, fixed, strategies + len(unregistered(store, category)))
 
 
+def _clock_message(target: Awaited) -> str:
+    return (
+        f"{target.category} 第 {target.period} 期沒有事前固定："
+        "電腦時間早於資料庫已記錄的時間，請確認系統時間後再執行一次"
+    )
+
+
 def _members(store: Store, category: str) -> Iterator[Member]:
     target = store.awaited(category)
     fixed: set[int] = set()
+    behind = bool(target) and store.clock_behind()
+    if target and not target.open and not behind:
+        store.remember_time()  # 記住這一期已經截止過，之後把時鐘往回調也不能再固定
     if target:
         rows = store.db.execute(
-            "SELECT version FROM ahead WHERE period=? AND basis=?", (target.period, target.basis)
+            "SELECT version FROM ahead WHERE period=? AND basis=? AND verified=1",
+            (target.period, target.basis),
         )
         fixed = {version for (version,) in rows}
     wanted = {
@@ -157,7 +168,7 @@ def _members(store: Store, category: str) -> Iterator[Member]:
     for version, name, groups in active:
         have = store.db.execute("SELECT period FROM result WHERE version=?", (version,))
         absent = wanted - {period for (period,) in have}
-        if target and target.open and version not in fixed:
+        if target and target.open and not behind and version not in fixed:
             absent.add(target.period)
         if not absent:
             continue
@@ -177,7 +188,8 @@ def _members(store: Store, category: str) -> Iterator[Member]:
 def plan(store: Store, category: str) -> tuple[list[Piece], list[str]]:
     """要算的工作，以及沒有程式可以算的策略。同一個母策略的放在一起，母策略就只算一次。"""
     families: dict[str, list[Member]] = defaultdict(list)
-    problems = []
+    target = store.awaited(category)
+    problems = [_clock_message(target)] if target and store.clock_behind() else []
     for member in _members(store, category):
         try:
             find(category, member.name)
@@ -312,16 +324,19 @@ def _write(store: Store, computed: Computed) -> tuple[int, list[str]]:
             store.add_results(version, results)
             store.add_scores(version, computed.scores[version])
             problems += _differences(store, version, min(result[0] for result in results))
-        if computed.ahead:
-            target, fixed = computed.ahead
-            count += len(fixed)
-            if target.open:
+    if computed.ahead:
+        target, fixed = computed.ahead
+        count += len(fixed)
+        if target.open and not store.clock_behind():
+            with store.writing():
                 for version, (_, state, groups) in fixed.items():
                     store.add_ahead(version, target, state, groups)
-            else:
-                problems.append(
-                    f"{target.category} 第 {target.period} 期過了截止時間，沒有全部固定"
-                )
+        if not store.verify_ahead(target):
+            problems.append(
+                _clock_message(target)
+                if store.clock_behind()
+                else f"{target.category} 第 {target.period} 期過了截止時間，沒有全部固定"
+            )
     return count, problems
 
 
@@ -331,7 +346,7 @@ def _differences(store: Store, version: int, since: int) -> list[str]:
         "SELECT s.category,s.name,r.period FROM result r JOIN version v ON v.id=r.version"
         " JOIN strategy s ON s.id=v.strategy"
         " JOIN period p ON p.category=s.category AND p.period=r.period"
-        f" JOIN ahead a ON {SAME_BASIS}"
+        f" JOIN ahead a ON {SAME_BASIS} AND a.verified=1"
         " WHERE r.version=? AND r.period>=? AND (a.state<>r.state OR a.groups<>r.groups)",
         (version, since),
     )

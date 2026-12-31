@@ -1,12 +1,13 @@
 import sqlite3
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from msa import store as sm
 from msa.groups import pack, pack_outcome
-from msa.periods import BOUNDARIES
+from msa.periods import BOUNDARIES, closes_at
 from msa.scoring import score_version
 from msa.store import SCHEMA, Awaited, State, Store, StoreError, encode, outdated, upgrade
 
@@ -208,7 +209,7 @@ def test_groups_can_be_fixed_once_for_the_next_period(store: Store, target: Awai
         "UPDATE ahead SET made=made-9",
         "DELETE FROM ahead",
         f"INSERT OR REPLACE INTO ahead SELECT version,period,basis,date,made,state,"
-        f"x'{encode((A, A)).hex()}' FROM ahead",
+        f"x'{encode((A, A)).hex()}',verified FROM ahead",
     ):
         with pytest.raises(sqlite3.IntegrityError, match="事前固定的組合不能|已經固定了不同"):
             store.db.execute(sql)
@@ -237,7 +238,7 @@ def test_the_time_cannot_be_made_up(store: Store, target: Awaited) -> None:
     for minutes in (-10, 10):
         with pytest.raises(sqlite3.IntegrityError, match="過了截止時間"):
             store.db.execute(
-                "INSERT INTO ahead VALUES(1,?,?,?,unixepoch()+?,'暖機',x'')",
+                "INSERT INTO ahead VALUES(1,?,?,?,unixepoch()+?,'暖機',x'',0)",
                 (target.period, target.basis, target.date, minutes * 60),
             )
 
@@ -262,10 +263,22 @@ def test_only_periods_after_the_sealed_range_are_awaited(tmp_path: Path) -> None
     assert found and (found.period, found.date) == (GAP_END + 1, "2026-12-10")
 
 
-def test_an_older_file_only_gains_the_new_table(store: Store, tmp_path: Path) -> None:
+@pytest.mark.parametrize("had_ahead", [False, True])
+def test_an_older_file_only_gains_the_new_table(
+    store: Store, tmp_path: Path, had_ahead: bool
+) -> None:
     path = tmp_path / "store"
     assert not outdated(path)
-    store.db.execute("DROP TABLE ahead")
+    target = store.awaited("P638")
+    assert target is not None
+    store.add_ahead(1, target._replace(date="2099-01-01"), State.WARMUP, ())
+    fixed = [row[:7] for row in rows(store, "ahead")]
+    for table in ("ahead", "clock_guard", "pending_conflict"):
+        store.db.execute(f"DROP TABLE {table}")
+    if had_ahead:  # 目前正式庫的樣子：有事前固定，但沒有 verified 欄
+        for statement in sm._AHEAD_V1.values():
+            store.db.execute(statement)
+        store.db.execute("INSERT INTO ahead VALUES(?,?,?,?,?,?,?)", fixed[0])
     before = {table: rows(store, table) for table in ("period", "strategy", "version", "result")}
     store.close()
     assert outdated(path)
@@ -273,6 +286,7 @@ def test_an_older_file_only_gains_the_new_table(store: Store, tmp_path: Path) ->
     assert not outdated(path)
     again = Store(path)
     assert {table: rows(again, table) for table in before} == before
+    assert rows(again, "ahead") == ([(*fixed[0], 1)] if had_ahead else [])  # 原本的照樣算數
     again.db.execute("DROP TABLE ahead")
     again.db.execute("DROP TRIGGER score_fixed")  # 不是已知的舊結構，就不補
     again.close()
@@ -365,3 +379,51 @@ def test_creating_never_replaces_a_file_and_opening_checks_the_structure(
     store.db.execute("DROP TRIGGER result_checked")
     with pytest.raises(StoreError, match="結構和目前的程式不同"):
         Store(tmp_path / "store")
+
+
+def clock(monkeypatch: pytest.MonkeyPatch, moment: datetime) -> None:
+    class Fake(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:
+            return moment
+
+    monkeypatch.setattr(sm, "datetime", Fake)
+
+
+def test_only_a_clock_that_goes_back_refuses_ahead(
+    store: Store, target: Awaited, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    store.remember_time()
+    clock(monkeypatch, now + timedelta(days=3))  # 隔幾天、重新開機或睡眠醒來
+    assert not store.clock_behind()
+    store.remember_time()
+    clock(monkeypatch, now)
+    assert store.clock_behind()
+    with pytest.raises(StoreError, match="電腦時間早於資料庫已記錄的時間"):
+        store.add_ahead(1, target, State.COMPLETE, (A, B))
+    assert rows(store, "ahead") == []
+
+
+def test_fixed_only_counts_when_committed_before_the_cutoff(
+    store: Store, target: Awaited, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with store.writing():
+        store.add_ahead(1, target, State.COMPLETE, (A, B))
+    with monkeypatch.context() as late:  # 提交前睡著，醒來已經過了截止
+        clock(late, closes_at(target.date) + timedelta(seconds=1))
+        assert not store.verify_ahead(target)
+    assert store.db.execute("SELECT verified FROM ahead").fetchall() == [(0,)]
+    assert store.verify_ahead(target)
+    assert store.db.execute("SELECT verified FROM ahead").fetchall() == [(1,)]
+
+
+def test_a_busy_database_is_explained(store: Store, tmp_path: Path) -> None:
+    reader = sqlite3.connect(tmp_path / "store")
+    reader.execute("BEGIN")
+    reader.execute("SELECT count(*) FROM period").fetchone()
+    store.db.execute("PRAGMA busy_timeout=50")
+    with pytest.raises(StoreError, match="正在被其他程式使用"):
+        store.add_strategy("T539", "blocked", 1)
+    reader.close()
+    store.add_strategy("T539", "blocked", 1)  # 放開之後可以照常寫

@@ -7,6 +7,7 @@ import ssl
 import zipfile
 from collections.abc import Callable
 from datetime import date, timedelta
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import URLError
 
@@ -193,6 +194,8 @@ def test_different_contents_wait_for_a_choice(home: Path) -> None:
     (conflict,) = updated.conflicts
     assert (conflict.stored, conflict.fixed) == (None, False)
     assert {option.source for option in conflict.options} == {OFFICIAL, "wrong.csv"}
+    # 另一個程序（狀態頁）也看得到，而且能直接選。
+    assert Intake().pending() == (conflict,)
     with pytest.raises(IntakeError, match="已經沒有這個選項"):
         intake.choose("T539", conflict.period, ("2026-01-01", 31))
     right = next(option for option in conflict.options if option.source == OFFICIAL)
@@ -355,3 +358,60 @@ def test_the_command_reports_what_needs_attention(
     monkeypatch.setattr("msa.cli.Intake", lambda: Intake(source))
     assert main(["run", "--update"]) == 1
     assert "缺第" in capsys.readouterr().err
+
+
+def test_incomplete_http_response_is_connection_failure() -> None:
+    def fail(url: str) -> bytes:
+        raise IncompleteRead(b'{"rt', 100)
+
+    with pytest.raises(IntakeError, match="連不上官方網站"):
+        official("T539", 115000001, fail)
+
+
+def test_sigint_during_intake_is_clean_and_rerunnable(tmp_path: Path) -> None:
+    import os
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    root = tmp_path / "child"
+    script = """
+import sys, time
+from pathlib import Path
+from msa import cli, places
+from msa.store import Store
+root = Path(sys.argv[1])
+places.ROOT = root
+places.MAIN = root
+places.DATABASE = root / 'data' / 'msa.db'
+places.UPLOAD = root / 'data' / 'upload'
+places.UPLOAD.mkdir(parents=True)
+Store(places.DATABASE, create=True).close()
+class WaitingIntake:
+    def update(self):
+        (root / 'started').write_text('ready')
+        while True:
+            time.sleep(0.1)
+cli.Intake = WaitingIntake
+raise SystemExit(cli.main(['run', '--update']))
+"""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, str(root)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    started = root / "started"
+    deadline = time.monotonic() + 10
+    while not started.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert started.exists()
+    process.send_signal(signal.SIGINT)
+    stdout, stderr = process.communicate(timeout=10)
+    assert process.returncode == 130
+    assert "期次更新已停止" in stderr and "Traceback" not in stderr
+    assert stdout == ""

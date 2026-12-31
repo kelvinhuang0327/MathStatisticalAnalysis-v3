@@ -29,7 +29,7 @@ from typing import NamedTuple
 
 from msa import places
 from msa.places import PlaceError
-from msa.store import Store, StoreError
+from msa.store import Store, StoreError, outdated
 
 TAIPEI = timezone(timedelta(hours=8))
 COMPRESS_LEVEL = 6
@@ -142,6 +142,7 @@ class RestoreResult(NamedTuple):
     size: int
     tables: dict[str, int]
     timings: RestoreTimings
+    existed: bool = False  # 正式資料庫本來就在，而且和備份內容相同
 
 
 def format_bytes(size: int) -> str:
@@ -359,6 +360,15 @@ def _same_as_latest(copy_sha256: str, latest: Path) -> bool:
     return digest.hexdigest() == copy_sha256
 
 
+def _name_after(stamp: datetime, latest: Path | None) -> str:
+    """檔名的先後就是備份的先後。時鐘倒退過時，改用前一份的時間再加一秒。"""
+    name = f"msa-{stamp:%Y%m%d-%H%M%S}.db.gz"
+    if latest is None or not BACKUP_NAME.fullmatch(latest.name) or name >= latest.name:
+        return name
+    previous = datetime.strptime(latest.name, "msa-%Y%m%d-%H%M%S.db.gz")
+    return f"msa-{previous + timedelta(seconds=1):%Y%m%d-%H%M%S}.db.gz"
+
+
 def _compress(source: Path, destination: Path) -> None:
     with (
         source.open("rb") as src,
@@ -382,6 +392,8 @@ def _decompress(source: Path, destination: Path) -> str:
             out.flush()
             os.fsync(out.fileno())
     except (OSError, EOFError, zlib.error) as error:
+        if isinstance(error, OSError) and places.explain_os_error(error, ""):
+            raise  # 空間或權限問題，不是備份檔壞了
         raise BackupError(f"備份檔無法解壓縮或已損壞：{error}") from error
     return digest.hexdigest()
 
@@ -417,8 +429,9 @@ def _order_columns(db: sqlite3.Connection, table: str) -> str:
 
 def _check_store_schema(path: Path) -> None:
     try:
-        with closing(Store(path, read_only=True)):
-            pass
+        if not outdated(path):  # 舊版的備份照樣能還原，下次執行時會補上新的表
+            with closing(Store(path, read_only=True)):
+                pass
     except StoreError as error:
         raise BackupError(f"資料庫結構不符：{error}") from error
 
@@ -531,7 +544,7 @@ def backup(
                 return BackupResult(latest, size, True, timings, *_save_copy(latest))
 
             stamp = (now() if now else datetime.now(TAIPEI)).astimezone(TAIPEI)
-            name = f"msa-{stamp.strftime('%Y%m%d-%H%M%S')}.db.gz"
+            name = _name_after(stamp, latest)
 
             t0 = time.monotonic()
             _compress(copy_path, staged_gz)
@@ -570,7 +583,9 @@ def restore(
     """從備份還原正式資料庫。已經有正式資料庫或舊的日誌檔時一律拒絕，不覆蓋。"""
     started = time.monotonic()
     target = places.DATABASE if destination is None else destination
-    places.check_vacant(target)
+    existed = target.exists()
+    if not existed:
+        places.check_vacant(target)
 
     if source is None:
         archive = latest_backup()
@@ -580,6 +595,8 @@ def restore(
         archive = source
     remote_destination = os.environ.get("MSA_BACKUP_COPY") if source is None else None
     if (archive is None or not archive.is_file()) and not remote_destination:
+        if existed:
+            places.check_vacant(target)
         raise BackupError("找不到備份檔案，無法還原。")
 
     with _work_dir(work) as folder:
@@ -608,11 +625,13 @@ def restore(
             t_verify = time.monotonic() - t0
 
             t0 = time.monotonic()
-            places.publish(restored_path, target)
+            # 上次放好之後才被中斷時，內容會和備份完全相同；不同的一律拒絕，不覆蓋。
+            if not existed or _sha256_file(target) != sha:
+                places.publish(restored_path, target)
             t_publish = time.monotonic() - t0
             size = target.stat().st_size
         finally:
             _clean_work(folder)
 
     timings = RestoreTimings(t_decompress, t_quick, t_verify, t_publish, time.monotonic() - started)
-    return RestoreResult(archive, target, size, tables, timings)
+    return RestoreResult(archive, target, size, tables, timings, existed)

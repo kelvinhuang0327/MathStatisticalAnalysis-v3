@@ -1,5 +1,6 @@
 """畫面用的 API：只讀、用語乾淨，保留期與空窗期不外露。"""
 
+import json
 import sqlite3
 import subprocess
 import sys
@@ -367,6 +368,17 @@ def test_screens_cannot_write(database: Path) -> None:
     store = Store(database, read_only=True)
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         store.db.execute("DELETE FROM score")
+
+
+def test_a_conflict_found_by_another_process_shows_on_the_status_page(database: Path) -> None:
+    found = ["T539", END, "2026-12-31", pack_outcome("T539", [6, 7, 8, 9, 10]), "官方網站"]
+    store = Store(database)
+    content = json.dumps(["T539", END, None, [found], False])
+    store.keep_conflicts([("T539", END, content)])
+    store.close()
+    client = TestClient(create_app(database.parent, database), base_url="http://127.0.0.1")
+    (conflict,) = client.get("/api/status").json()["intake"]["conflicts"]
+    assert conflict["period"] == END and conflict["options"][0]["numbers"] == [6, 7, 8, 9, 10]
 
 
 START = "== 2027-01-02 22:00:00 開始\n"

@@ -209,6 +209,17 @@ def check_vacant(target: Path) -> None:
         )
 
 
+def explain_os_error(error: OSError, action: str) -> str | None:
+    """空間不足與權限問題的白話說明；其他錯誤回傳 None。"""
+    if error.errno in (errno.ENOSPC, errno.EDQUOT):
+        reason, step = "磁碟空間不足", "騰出空間"
+    elif isinstance(error, PermissionError) or error.errno == errno.EROFS:
+        reason, step = "沒有權限", "確認資料夾與檔案權限"
+    else:
+        return None
+    return f"{reason}，無法{action}。原有資料與備份都已保留，請{step}後再試一次。"
+
+
 def publish(finished: Path, destination: Path | None = None) -> None:
     """把核對過的資料庫放到正式位置。那裡已經有資料庫或舊的日誌檔時拒絕，不覆蓋。"""
     target = DATABASE if destination is None else destination
@@ -221,18 +232,20 @@ def publish(finished: Path, destination: Path | None = None) -> None:
     except OSError as error:
         if error.errno != errno.EXDEV:
             raise
+        # 跨檔案系統：先在同一個資料夾寫完整，再一次放上去，中途被中止不會留下半份資料庫。
+        staged = target.with_name(f".{target.name}.tmp")
+        staged.unlink(missing_ok=True)
         try:
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        except FileExistsError:
-            raise PlaceError("已經有正式資料庫，不會覆蓋。") from None
-        try:
-            with os.fdopen(fd, "wb") as out, finished.open("rb") as src:
+            with finished.open("rb") as src, staged.open("xb") as out:
                 shutil.copyfileobj(src, out)
                 out.flush()
                 os.fsync(out.fileno())
-        except BaseException:
-            target.unlink(missing_ok=True)
-            raise
+            check_vacant(target)
+            target.hardlink_to(staged)
+        except FileExistsError:
+            raise PlaceError("已經有正式資料庫，不會覆蓋。") from None
+        finally:
+            staged.unlink(missing_ok=True)
     finished.unlink()
 
 
