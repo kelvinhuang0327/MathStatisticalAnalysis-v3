@@ -228,8 +228,9 @@ def test_worktrees_stay_in_their_place_and_do_not_pile_up() -> None:
     ]  # fmt: skip
     assert check_worktrees(allowed) == []
     assert "只能建在" in check_worktrees([str(MAIN), str(MAIN.parent / "copy")])[0]
-    many = [str(MAIN / f".claude/worktrees/{number}") for number in range(4)]
-    assert check_worktrees(many) == ["有 4 個工作樹，最多 3 個。先刪掉已合併的"]
+    many = [str(MAIN / f".claude/worktrees/{number}") for number in range(9)]
+    assert check_worktrees(many[:8]) == []
+    assert check_worktrees(many) == ["有 9 個工作樹，最多 8 個。先刪掉已合併的"]
 
 
 def test_other_copies_next_to_the_repository_are_reported(tmp_path: Path) -> None:
