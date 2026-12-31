@@ -586,8 +586,21 @@ LISTED = (
     "b649.composite_quick_predict_5bet:BigLottoCompositeQuickPredict5BetAdapter",
     "shared.portable_wave4:_elite_7bet",
     "b649.source_wave29:_source_rows",
+    "b649.source_wave9:_p0p1_upgrade",
+    "b649.selected:_p0_hot_echo_2bets",
+    "shared.portable_wave3:_p0_echo_tickets",
 )
-"""參數用到未來資料的四支程式。"""
+"""參數用到未來資料的七支程式。"""
+
+SHARED_ENTRANCE = (
+    "legacy_biglotto__backtest_biglotto_portfolio__0b8100ce7ac8",
+    "legacy_biglotto__backtest_cluster_pivot_biglotto__b28957a6433e",
+    "legacy_biglotto__research_true_orthogonal__d8652a872a49",
+)
+"""和 p0p1 共用同一個入口，但實際執行時不會用到它。"""
+
+DECIDED_IN_TIME = ("T539", "t539_biglotto_p0_echo_2bet")
+"""設定在 2026-02 就有，早於 T539 的挑選期終點。"""
 
 
 def _used(value: object) -> list[object]:
@@ -642,13 +655,49 @@ def test_strategies_running_a_listed_program_are_listed() -> None:
     names = {(c, n) for table in (ENTRIES, ADDED) for c, found in table.items() for n in found}
     names |= {(c, name + LAYOUT) for c, name in names if not name.endswith(LAYOUT)}
     using = {key for key in names if _programs(*key) & listed}
+    allowed = {("B649", name) for name in SHARED_ENTRANCE} | {DECIDED_IN_TIME}
+    allowed |= {(c, name + LAYOUT) for c, name in allowed}
+    assert allowed <= using
+    using -= allowed
     unranked = {key for key in names if no_rank_reason(*key)}
     assert using <= unranked
     assert unranked - using == {
         ("B649", STREAM_CONSENSUS),
         ("B649", STREAM_CONSENSUS + LAYOUT),
     }
-    assert len([name for _, name in using if not name.endswith(LAYOUT)]) == 8
+    assert len([name for _, name in using if not name.endswith(LAYOUT)]) == 12
+
+
+def test_sharing_an_entrance_does_not_run_the_listed_program(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """只共用入口的策略照常有名次：把名單裡的程式拿掉，它們的組合完全不變。"""
+    rows = draws("B649", 400)
+    last = Target(rows[-1].draw, rows[-1].date)
+    shared = [find("B649", name) for name in SHARED_ENTRANCE]
+    before = [strategy.pick(rows[:-1], last) for strategy in shared]
+
+    def refuse(*_: object) -> None:
+        raise AssertionError("用到名單裡的程式")
+
+    monkeypatch.setattr("msa.strategies.b649.source_wave9._p0p1_upgrade", refuse)
+    assert [strategy.pick(rows[:-1], last) for strategy in shared] == before
+    with pytest.raises(AssertionError, match="用到名單裡的程式"):
+        find("B649", "legacy_biglotto__backtest_p0p1_upgrade__15e895017d2f").pick(rows[:-1], last)
+
+
+def test_no_rank_reasons_separate_late_settings_from_late_strategy_lists() -> None:
+    future = no_rank_reason("B649", "legacy_composite__quick_predict_5bet_ts3_markov_freqort")
+    late = no_rank_reason("B649", "b649_11_stream_equal_weight_number_consensus_v1")
+
+    assert future is not None and future.startswith("參數用到未來資料：")
+    assert "查核期號：" in future
+    assert "101000079 到 115000018" in future
+    assert "115000011" in future
+    assert late is not None and late.startswith("策略名單太晚定案，沒有當時的選取依據。")
+    assert "查核細節：" in late
+    assert "115000011" in late
+    assert "2026-09-10" in late
 
 
 def test_only_earlier_periods_are_accepted(history: dict[str, tuple[Draw, ...]]) -> None:

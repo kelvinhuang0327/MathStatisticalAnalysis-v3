@@ -51,7 +51,7 @@ const targetMessage = computed(() => {
     </button>
     <div v-if="open" id="group-levels-panel" class="panel">
       <p class="explanation">
-        這是排法的期望值，不是預測；實際結果會上下浮動。最高值以近 {{ result?.periods ?? 750 }} 期完整的策略計算。
+        這是排法的期望值，不是預測；實際結果會上下浮動。結構增益是最高期望達標率比隨機基準高多少。最高值以近 {{ result?.periods ?? 750 }} 期完整的策略計算。
       </p>
 
       <label class="target">
@@ -80,7 +80,48 @@ const targetMessage = computed(() => {
         <button type="button" class="retry" @click="load">重新讀取</button>
       </p>
       <div
-        v-else-if="result"
+        v-if="result"
+        class="mobile-metrics group-metrics"
+        aria-label="各組數比較重點"
+      >
+        <article v-for="item in result.levels" :key="item.groups" class="metric-card">
+          <div class="metric-heading">
+            <button
+              class="group-button"
+              type="button"
+              :aria-label="`${item.groups} 組${item.groups === selectedGroups ? '，目前選擇' : ''}`"
+              @click="emit('choose', item.groups)"
+            >
+              {{ item.groups }} 組<small v-if="item.groups === selectedGroups">目前選擇</small>
+            </button>
+            <span class="soft">{{ item.strategies }} 個完整策略</span>
+          </div>
+          <dl class="metric-grid">
+            <div>
+              <dt>隨機基準</dt>
+              <dd>{{ percent(item.baseline) }}</dd>
+            </div>
+            <div>
+              <dt>最高期望達標率</dt>
+              <dd>{{ percent(item.expected) }}</dd>
+            </div>
+            <div>
+              <dt>結構增益</dt>
+              <dd>{{ points(item.structure_gain) }} 個百分點</dd>
+            </div>
+            <div class="metric-strategy">
+              <dt>達到最高值的策略</dt>
+              <dd>
+                <template v-if="item.code && item.title">{{ item.title }}（{{ item.code }}）</template>
+                <span v-else>{{ item.note }}</span>
+              </dd>
+            </div>
+          </dl>
+        </article>
+      </div>
+      <p v-if="result" class="table-help">完整欄位在下表；左右滑動可查看策略數等資訊。</p>
+      <div
+        v-if="result"
         class="table-wrap"
         role="region"
         aria-label="組數對照表"

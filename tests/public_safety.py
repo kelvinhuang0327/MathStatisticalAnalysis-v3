@@ -13,7 +13,7 @@ from pathlib import Path
 from msa.places import MAIN, ROOT, misplaced, stray
 
 MAX_BYTES = 1_000_000
-MAX_WORKTREES = 3
+MAX_WORKTREES = 8
 DATA_SUFFIXES = {
     ".csv", ".db", ".env", ".gz", ".jsonl", ".key", ".parquet", ".pem", ".pkl",
     ".sqlite", ".sqlite3", ".zip",

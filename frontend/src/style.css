@@ -372,7 +372,14 @@ tbody th {
 }
 
 .scroll-x {
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
+}
+
+.mobile-metrics,
+.table-help {
+  display: none;
 }
 
 .scroll {
@@ -522,6 +529,120 @@ summary {
 .ball.hit {
   border-color: var(--accent);
   font-weight: 700;
+}
+
+@media (max-width: 600px) {
+  .bar {
+    gap: 4px 12px;
+    padding: 8px 16px;
+  }
+
+  nav {
+    flex-wrap: wrap;
+  }
+
+  nav a {
+    padding: 8px 10px;
+  }
+
+  .inside {
+    padding: 16px;
+  }
+
+  .close {
+    right: 16px;
+  }
+
+  .drawer h2 {
+    overflow-wrap: anywhere;
+  }
+
+  .mobile-metrics {
+    display: grid;
+    gap: 10px;
+    margin: 12px 0;
+  }
+
+  .metric-card {
+    min-width: 0;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+  }
+
+  .metric-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: start;
+    justify-content: space-between;
+    gap: 4px 12px;
+    min-width: 0;
+    margin-bottom: 8px;
+  }
+
+  .metric-name {
+    display: grid;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .metric-name .code {
+    margin-left: 0;
+  }
+
+  .metric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+    min-width: 0;
+  }
+
+  .metric-grid > div {
+    min-width: 0;
+  }
+
+  .metric-grid dt {
+    font-size: 12px;
+  }
+
+  .metric-grid dd {
+    overflow-wrap: anywhere;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .metric-strategy {
+    grid-column: 1 / -1;
+  }
+
+  .table-help {
+    display: block;
+    margin: 8px 0;
+    color: var(--ink-soft);
+    font-size: 13px;
+  }
+
+  .scroll-x > table {
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .code,
+  .reason,
+  .problem p {
+    overflow-wrap: anywhere;
+  }
+
+  .problem {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .problem p {
+    max-width: 100%;
+    white-space: normal;
+    word-break: normal;
+  }
 }
 
 @media (max-width: 600px) {

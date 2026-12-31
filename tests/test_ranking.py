@@ -146,8 +146,18 @@ NO_RANK = {
         "research_k5_switch_r9_orthogonal_quick_251_layout",
         "legacy_biglotto__backtest_biglotto_7bet_optimized__2881417de6f8",
         "legacy_biglotto__verify_elite7_claim__937afa8d6133",
+        "legacy_biglotto__backtest_p0p1_upgrade__15e895017d2f",
+        "biglotto_p0_2bet_bet1",
+        "biglotto_p0_2bet_bet1_layout",
+        "biglotto_p0_2bet_bet2",
+        "biglotto_p0_2bet_bet2_layout",
     ),
-    "P638": ("power_biglotto_elite_7bet", "power_biglotto_elite_7bet_layout"),
+    "P638": (
+        "power_biglotto_elite_7bet",
+        "power_biglotto_elite_7bet_layout",
+        "power_biglotto_p0_echo_2bet",
+        "power_biglotto_p0_echo_2bet_layout",
+    ),
     "T539": ("t539_biglotto_elite_7bet", "t539_biglotto_elite_7bet_layout"),
 }
 """逐一寫出來，不從名單推算，才看得出名單少了誰。"""
@@ -196,7 +206,7 @@ def test_parameters_from_future_data_never_get_a_rank(
     for name in NO_RANK[category]:
         row = rows[name]
         assert (row.rank, row.same_as) == (None, None)
-        assert "用到未來資料" in (row.reason or "")
+        assert "參數用到未來資料" in (row.reason or "")
         assert (row.rate, row.evaluated, row.missing) == (1, len(result.periods), 0)
         assert measure(crowded, row.code, window) == row
 
@@ -204,7 +214,10 @@ def test_parameters_from_future_data_never_get_a_rank(
 def test_a_strategy_using_a_listed_one_says_which(crowded: Store) -> None:
     rows = {row.name: row for row in rank(crowded, "B649", 5, Window.RECENT_50).rows}
     reason = rows["research_k5_switch_r9_orthogonal_quick_251_layout"].reason
-    assert reason == "使用「composite quick ts3 markov freqort」的結果，它的參數用到未來資料"
+    assert reason.startswith(
+        "參數用到未來資料：這個策略用了「composite quick ts3 markov freqort」的結果。"
+    )
+    assert reason.count("參數用到未來資料：") == 1
     listed = {(c, name) for table in (FUTURE, USES) for c, names in table.items() for name in names}
     plain = {(c, n) for c, names in NO_RANK.items() for n in names if not n.endswith("_layout")}
     assert listed == plain
@@ -214,7 +227,7 @@ def test_the_reason_stays_when_periods_are_missing_too(store: Store) -> None:
     add(store, "t539_biglotto_elite_7bet", wins(40)[:40])
     row = ranked(store)["t539_biglotto_elite_7bet"]
     assert (row.rank, row.rate, row.missing) == (None, None, 10)
-    assert "用到未來資料" in (row.reason or "")
+    assert "參數用到未來資料" in (row.reason or "")
 
 
 def test_ties_share_a_rank_and_identical_groups_are_pointed_out(store: Store) -> None:
