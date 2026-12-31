@@ -21,7 +21,7 @@ from urllib.request import Request, urlopen
 
 from msa import CATEGORIES, places
 from msa.groups import SHAPES, pack_outcome
-from msa.periods import Phase
+from msa.periods import Phase, following
 from msa.store import Store
 
 OFFICIAL = "官方網站"
@@ -237,14 +237,22 @@ def last_period(store: Store, category: str) -> tuple[int, str]:
     return int(found[0]), str(found[1])
 
 
-def follows(earlier: tuple[int, str], later: tuple[int, str]) -> bool:
+def follows(category: str, earlier: tuple[int, str], later: tuple[int, str]) -> bool:
     """later 是不是緊接在 earlier 後面的一期。"""
     days = (date.fromisoformat(later[1]) - date.fromisoformat(earlier[1])).days
     if days < 0:
         return False
     if later[0] == earlier[0] + 1:
         return True
-    return later[0] == (earlier[0] // 1_000_000 + 1) * 1_000_000 + 1 and days <= LONGEST_BREAK
+    earlier_year = earlier[0] // 1_000_000
+    new_year_first = (earlier_year + 1) * 1_000_000 + 1
+    if later[0] != new_year_first or days > LONGEST_BREAK:
+        return False
+    next_period, next_day = following(category, earlier[0], earlier[1])
+    missed_old_year_period = next_period // 1_000_000 == earlier_year and date.fromisoformat(
+        next_day
+    ) < date.fromisoformat(later[1])
+    return not missed_old_year_period
 
 
 def compare(
@@ -284,7 +292,7 @@ def compare(
             conflicts.append(Conflict(category, period, None, tuple(contents.values()), False))
             break  # 後面的要接在這一期之後，等選好再加
         item = contents[pick] if pick in contents else next(iter(contents.values()))
-        if not follows(last, (item.period, item.date)):
+        if not follows(category, last, (item.period, item.date)):
             gap = last[0] + 1
             break
         new.append(item)

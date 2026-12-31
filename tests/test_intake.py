@@ -23,6 +23,7 @@ from msa.groups import SHAPES, pack_outcome
 from msa.intake import (
     MANUAL,
     OFFICIAL,
+    Found,
     Intake,
     IntakeError,
     _verified,
@@ -260,11 +261,68 @@ def test_selection_phase_is_shown_but_cannot_be_changed(home: Path) -> None:
 
 
 def test_order_of_periods_across_a_year() -> None:
-    assert follows((115000314, "2026-12-29"), (115000315, "2026-12-30"))
-    assert follows((115000315, "2026-12-31"), (116000001, "2027-01-01"))
-    assert not follows((115000300, "2026-12-12"), (116000001, "2027-01-01"))
-    assert not follows((115000314, "2026-12-29"), (115000316, "2026-12-31"))
-    assert not follows((115000314, "2026-12-29"), (115000315, "2026-12-28"))
+    assert follows("T539", (115000314, "2026-12-29"), (115000315, "2026-12-30"))
+    assert follows("B649", (115000118, "2026-12-29"), (116000001, "2027-01-01"))
+    assert follows("P638", (115000105, "2026-12-31"), (116000001, "2027-01-04"))
+    assert follows("T539", (115000316, "2026-12-31"), (116000001, "2027-01-01"))
+    assert not follows("T539", (115000315, "2026-12-30"), (116000001, "2027-01-01"))
+    assert not follows("T539", (115000300, "2026-12-12"), (116000001, "2027-01-01"))
+    assert not follows("T539", (115000314, "2026-12-29"), (115000316, "2026-12-31"))
+    assert not follows("T539", (115000314, "2026-12-29"), (115000315, "2026-12-28"))
+
+
+@pytest.mark.parametrize(
+    ("category", "last", "missing", "first"),
+    [
+        ("B649", (110000118, "2021-12-28"), (110000119, "2021-12-31"), (111000001, "2022-01-04")),
+        ("P638", (109000060, "2020-12-28"), (109000061, "2020-12-31"), (110000001, "2021-01-04")),
+        ("T539", (115000315, "2026-12-30"), (115000316, "2026-12-31"), (116000001, "2027-01-01")),
+    ],
+)
+def test_a_missing_year_end_period_stops_until_it_is_filled(
+    home: Path,
+    category: str,
+    last: tuple[int, str],
+    missing: tuple[int, str],
+    first: tuple[int, str],
+) -> None:
+    database = home / f"{category}.db"
+    shape = SHAPES[category]
+
+    def found(period: int, day: str) -> Found:
+        numbers = rows(category, 1, period)[0][2]
+        second = numbers[shape.size] if category != "T539" else None
+        outcome = pack_outcome(category, numbers[: shape.size], second)
+        return Found(category, period, day, outcome, MANUAL)
+
+    store = Store(database, create=True)
+    earlier = found(*last)
+    store.add_periods(category, [(earlier.period, earlier.date, earlier.outcome)])
+    store.close()
+
+    intake = Intake(database=database)
+    updated = intake.enter(found(*first))
+    assert updated.added == {category: 0}
+    assert updated.gaps == {category: missing[0]}
+
+    updated = intake.enter(found(*missing))
+    assert updated.added == {category: 2}
+    assert updated.gaps == {}
+    store = Store(database, read_only=True)
+    try:
+        assert [
+            (period, day)
+            for period, day in store.db.execute(
+                "SELECT period,date FROM period WHERE category=? ORDER BY period", (category,)
+            )
+        ] == [last, missing, first]
+    finally:
+        store.close()
+
+
+def test_an_early_spring_draw_is_accepted_but_a_year_end_gap_is_not() -> None:
+    assert follows("P638", (115000100, "2026-01-19"), (115000101, "2026-01-21"))
+    assert not follows("T539", (115000315, "2026-12-30"), (116000001, "2027-01-01"))
 
 
 @pytest.mark.parametrize(

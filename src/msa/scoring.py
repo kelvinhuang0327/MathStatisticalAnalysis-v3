@@ -5,7 +5,8 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 
 from msa.chance import exact_ways, shape_of
-from msa.rules import mark
+from msa.periods import SEALED, phase
+from msa.rules import RULES, mark
 from msa.store import Score, State, Store, decode
 
 type KnownShapes = dict[tuple[object, ...], int]
@@ -20,6 +21,11 @@ def score_periods(
 
     同一種排法形狀只算一次期望值；known 可以跨策略沿用。
     """
+    for period, _ in played:
+        rule = periods[period][0]
+        period_phase = phase(RULES[rule].category, period)
+        if period_phase in SEALED:
+            raise ValueError(f"第 {period} 期屬於{period_phase}")
     known = {} if known is None else known
     scores: list[Score] = []
     for rule in sorted({periods[period][0] for period, _ in played}):
