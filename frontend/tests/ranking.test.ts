@@ -30,14 +30,15 @@ function row(index: number, changes: Partial<Measured> = {}): Measured {
     structure_gain: 0.03,
     prediction_gain: -0.01,
     same_as: null,
+    luck_chance: null,
     ...changes,
   }
 }
 
-function page(rows: Measured[]): RankingPage {
+function page(rows: Measured[], beyond_luck = 0): RankingPage {
   return {
     category: 'B649', groups: 5, window: '750', periods: 750, first: 108000066, last: 115000011,
-    baseline: 0.1455, margin: 0.0252, rows,
+    baseline: 0.1455, margin: 0.0252, beyond_luck, rows,
   }
 }
 
@@ -209,4 +210,44 @@ test('沒有資料時說明原因，重新讀取後恢復', async () => {
   await button('重新讀取').trigger('click')
   await flushPromises()
   expect(names()).toHaveLength(10)
+})
+
+test('沒有策略超過運氣範圍時顯示提示與 1/20 說明', async () => {
+  await start()
+  expect(app.text()).toContain('這張排行沒有策略超過運氣範圍，名次先後可能只是碰巧。')
+  expect(app.text()).toContain('就算全部策略都沒有預測能力，平均每 20 張排行也會有 1 張出現這個標示。')
+  expect(app.findAll('.beyond-luck')).toHaveLength(0)
+})
+
+test('只標示修正後機率低於 5% 的策略，並於顯示增益時列出機率欄', async () => {
+  answers['/api/ranking'] = () =>
+    page(
+      [
+        row(1, { luck_chance: 0.022 }),
+        row(2, { luck_chance: 0.05 }),
+        row(3, { luck_chance: 0.00005 }),
+        row(4, { luck_chance: null }),
+        row(5, { rank: 1, same_as: 'B-0001', luck_chance: 0.022 }),
+      ],
+      2,
+    )
+  await start()
+  expect(app.text()).toContain('這張排行有 2 個策略超過運氣範圍。')
+  const rows = app.findAll('table.ranking tbody tr')
+  expect(rows[0]!.text()).toContain('超過運氣範圍')
+  expect(rows[1]!.text()).not.toContain('超過運氣範圍')
+  expect(rows[2]!.text()).toContain('超過運氣範圍')
+  expect(rows[3]!.text()).not.toContain('超過運氣範圍')
+  expect(app.text()).not.toContain('運氣也能達到的機率')
+
+  await button('顯示結構與預測增益').trigger('click')
+  expect(app.text()).toContain('運氣也能達到的機率')
+  expect(rows[0]!.text()).toContain('2.20%')
+  expect(rows[1]!.text()).toContain('5.00%')
+  expect(rows[2]!.text()).toContain('<0.01%')
+  expect(rows[3]!.text()).toContain('—')
+
+  await button('顯示全部 5 個').trigger('click')
+  const expanded = app.findAll('table.ranking tbody tr')
+  expect(expanded[4]!.text()).toContain('超過運氣範圍')
 })

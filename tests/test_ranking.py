@@ -1,15 +1,26 @@
+import math
 import random
 from collections.abc import Callable, Sequence
 from fractions import Fraction
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import reference
-from msa.chance import OUTCOMES
+from msa import ranking as ranking_module
+from msa.chance import OUTCOMES, luck_chance
 from msa.groups import pack, pack_outcome
 from msa.periods import BOUNDARIES
-from msa.ranking import Ranking, RankingError, Row, Window, measure, rank
+from msa.ranking import (
+    BEYOND_LUCK_THRESHOLD,
+    Ranking,
+    RankingError,
+    Row,
+    Window,
+    measure,
+    rank,
+)
 from msa.scoring import score_version
 from msa.store import State, Store
 from msa.strategies.lookahead import FUTURE, USES
@@ -338,3 +349,83 @@ def test_random_strategies_average_out_to_the_baseline(tmp_path: Path) -> None:
     assert abs(sum(row.structure_gain for row in rows) / 100) < 0.001
     assert abs(sum(row.prediction_gain for row in rows) / 100) < 0.02
     assert OUTCOMES["T539"] == reference.outcomes("T539")
+
+
+def test_luck_chance_excludes_unranked_and_shares_across_twins(store: Store) -> None:
+    """組合相同的策略共用同一個修正機率且 m 只算一次；缺期與未來資料策略不計算也不列入 m。"""
+    add(store, "alpha", wins(20))
+    add(store, "alpha-copy", wins(20))
+    add(store, "beta", wins(10, WIN_TOO))
+    add(store, "short", wins(50)[:45])
+    add(store, "t539_biglotto_elite_7bet", wins(50))
+
+    result = rank(store, "T539", 1, Window.RECENT_50)
+    rows = {row.name: row for row in result.rows}
+    single_ways = [int(reference.SINGLE["T539-1"])] * 50
+    p_alpha = luck_chance("T539", single_ways, 20)
+    adjusted_alpha = -math.expm1(2 * math.log1p(-p_alpha))
+
+    assert rows["alpha"].luck_chance == pytest.approx(adjusted_alpha, rel=1e-12)
+    assert rows["alpha-copy"].same_as == rows["alpha"].code
+    assert rows["alpha-copy"].luck_chance == rows["alpha"].luck_chance
+    assert rows["short"].luck_chance is None
+    assert rows["t539_biglotto_elite_7bet"].luck_chance is None
+    assert result.beyond_luck == 1
+
+
+def test_single_strategy_group_has_no_luck_chance(store: Store) -> None:
+    add(store, "alone", wins(20))
+    result = rank(store, "T539", 1, Window.RECENT_50)
+    assert result.beyond_luck == 0
+    assert result.rows[0].luck_chance is None
+    add(store, "copy", wins(20))
+    result_pair = rank(store, "T539", 1, Window.RECENT_50)
+    assert result_pair.beyond_luck == 0
+    assert all(row.luck_chance is None for row in result_pair.rows)
+
+
+def test_exact_five_percent_boundary_is_not_marked(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add(store, "edge", wins(20))
+    add(store, "other", wins(10, WIN_TOO))
+    monkeypatch.setattr(ranking_module, "_adjust_luck", lambda _p, _m: BEYOND_LUCK_THRESHOLD)
+    exact = rank(store, "T539", 1, Window.RECENT_50)
+    assert exact.beyond_luck == 0
+    assert all(row.luck_chance == BEYOND_LUCK_THRESHOLD for row in exact.rows)
+
+    just_below = math.nextafter(BEYOND_LUCK_THRESHOLD, 0.0)
+    monkeypatch.setattr(ranking_module, "_adjust_luck", lambda _p, _m: just_below)
+    below = rank(store, "T539", 1, Window.RECENT_50)
+    assert below.beyond_luck == 2
+
+
+def test_null_simulation_false_positive_rate_and_strong_strategy(store: Store) -> None:
+    """沒有預測能力的 2,000 張模擬排行，出現標示的比例應落在 3% 到 6% 之間；強策略必須被標示。"""
+    rng = np.random.default_rng(20261231)
+    total = OUTCOMES["T539"]
+    trials = 2000
+    strategies = 5
+    periods = 300
+    ways = rng.integers(int(total * 0.35), int(total * 0.45), size=periods)
+    probs = ways / total
+    table = [luck_chance("T539", ways.tolist(), k) for k in range(periods + 1)]
+    flagged = 0
+    for _ in range(trials):
+        hits = (rng.random((strategies, periods)) < probs).sum(axis=1)
+        if any(
+            ranking_module._adjust_luck(table[int(h)], strategies) < BEYOND_LUCK_THRESHOLD
+            for h in hits
+        ):
+            flagged += 1
+    ratio = flagged / trials
+    assert 0.03 <= ratio <= 0.06
+
+    add(store, "strong", wins(35))
+    add(store, "weak-a", wins(5, WIN_TOO))
+    add(store, "weak-b", wins(4))
+    result = rank(store, "T539", 1, Window.RECENT_50)
+    rows = {row.name: row for row in result.rows}
+    assert result.beyond_luck == 1
+    assert rows["strong"].luck_chance is not None
+    assert rows["strong"].luck_chance < BEYOND_LUCK_THRESHOLD
