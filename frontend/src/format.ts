@@ -3,6 +3,21 @@ export function percent(value: number | null): string {
   return value === null ? '—' : `${(value * 100).toFixed(2)}%`
 }
 
+/** 四捨五入到一位小數，剛好一半時取偶數，與 Python 的 round 保持一致。 */
+export function oneDecimal(value: number): string {
+  const scaled = value * 10
+  const lower = Math.floor(scaled)
+  const fraction = scaled - lower
+  const tolerance = Number.EPSILON * Math.max(1, Math.abs(scaled)) * 4
+  const rounded =
+    Math.abs(fraction - 0.5) <= tolerance
+      ? lower % 2 === 0
+        ? lower
+        : lower + 1
+      : Math.round(scaled)
+  return (rounded / 10).toFixed(1)
+}
+
 /** 修正後的運氣機率顯示；null 代表不能判定，5% 附近保留原本兩位小數。 */
 export function probability(value: number | null): string {
   if (value === null) return '無法判定'

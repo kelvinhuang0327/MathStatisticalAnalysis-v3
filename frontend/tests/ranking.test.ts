@@ -31,6 +31,7 @@ function row(index: number, changes: Partial<Measured> = {}): Measured {
     prediction_gain: -0.01,
     same_as: null,
     luck_chance: null,
+    distinct_groups: null,
     ...changes,
   }
 }
@@ -43,15 +44,23 @@ function page(rows: Measured[], beyond_luck = 0): RankingPage {
 }
 
 const ROWS = [
-  ...Array.from({ length: 12 }, (_, index) => row(index + 1)),
+  ...Array.from({ length: 12 }, (_, index) =>
+    row(index + 1, index === 0 ? { distinct_groups: 4.7 } : index === 1 ? { distinct_groups: 4.75 } : {}),
+  ),
   row(13, { rank: 1, same_as: 'B-0001' }),
-  row(14, { rank: null, rate: null, difference: null, reason: '期數不足 740 / 750（暖機 10 期）' }),
+  row(14, {
+    rank: null,
+    rate: null,
+    difference: null,
+    reason: '期數不足 740 / 750（暖機 10 期）',
+    distinct_groups: 4.7,
+  }),
 ]
 
 const DETAIL: StrategyPage = {
   code: 'B-0001', title: 'method 1', category: 'B649', groups: 5,
   windows: [
-    { window: '750', label: '近 750 期', periods: 750, baseline: 0.1455, margin: 0.0252, ranked: 12, result: row(1, { luck_chance: 0.022 }) },
+    { window: '750', label: '近 750 期', periods: 750, baseline: 0.1455, margin: 0.0252, ranked: 12, result: row(1, { luck_chance: 0.022, distinct_groups: 4.7 }) },
     {
       window: 'all', label: '全期', periods: 1943, baseline: 0.14, margin: 0.015, ranked: 3,
       result: row(1, { rank: null, rate: null, reason: '期數不足 1,900 / 1,943' }),
@@ -153,6 +162,22 @@ test('排行重點先顯示期望達標率與兩種增益，完整欄位可展�
   expect(app.get('table.ranking thead').text()).toContain('期望達標率')
   expect(app.get('table.ranking thead').text()).toContain('結構增益')
   expect(app.get('table.ranking tbody tr').text()).toContain('▼−1.00')
+})
+
+test('只標示平均不同組合少於名目組數 95% 的策略', async () => {
+  await start()
+  expect(app.text()).toContain('組數相同，但重複的組合不會增加達標機會。')
+  expect(app.get('.mobile-metrics').text()).toContain('實際不同的組合約 4.7 組')
+  expect(app.get('table.ranking tbody tr').text()).toContain('實際不同的組合約 4.7 組')
+  expect(app.get('table.ranking tbody tr:nth-child(2)').text()).not.toContain('實際不同的組合')
+  expect(app.get('.unranked-metrics').text()).toContain('實際不同的組合約 4.7 組')
+  expect(app.get('details table tbody tr').text()).toContain('實際不同的組合約 4.7 組')
+  await app.get('table.ranking tbody button').trigger('click')
+  await flushPromises()
+  const drawer = app.get('dialog')
+  expect(drawer.text()).toContain('組數相同，但重複的組合不會增加達標機會。')
+  expect(drawer.get('.mobile-metrics').text()).toContain('實際不同的組合約 4.7 組')
+  expect(drawer.get('tbody tr').text()).toContain('實際不同的組合約 4.7 組')
 })
 
 test('較慢的舊請求不會蓋掉新的結果', async () => {

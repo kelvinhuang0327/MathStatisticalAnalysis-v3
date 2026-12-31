@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 
 import { useRequest, type Options, type RankingPage } from '../api'
 import ChoiceRow from '../components/ChoiceRow.vue'
+import DistinctGroups from '../components/DistinctGroups.vue'
 import GainExplanation from '../components/GainExplanation.vue'
 import GainValue from '../components/GainValue.vue'
 import ProblemNote from '../components/ProblemNote.vue'
@@ -53,6 +54,11 @@ const unranked = computed(() => ranking.data.value?.rows.filter((row) => row.ran
 const distinct = computed(() => ranked.value.filter((row) => row.same_as === null))
 const visible = computed(() => (everything.value ? ranked.value : distinct.value.slice(0, TOP)))
 const hasUnknownLuck = computed(() => distinct.value.some((row) => row.luck_chance === null))
+const hasRepeatedGroups = computed(() =>
+  (ranking.data.value?.rows ?? []).some(
+    (row) => row.distinct_groups !== null && row.distinct_groups < (groups.value ?? 0) * 0.95,
+  ),
+)
 const twins = (code: string) => ranked.value.filter((row) => row.same_as === code).length
 const beyondLuck = (value: number | null) => value !== null && value < BEYOND_LUCK_THRESHOLD
 const open = (code: string) => set({ strategy: code }, true)
@@ -109,6 +115,9 @@ const close = () => set({ strategy: null })
         >
       </p>
       <GainExplanation />
+      <p v-if="hasRepeatedGroups" class="soft">
+        組數相同，但重複的組合不會增加達標機會。
+      </p>
 
       <template v-if="ranked.length">
         <p class="luck-summary">
@@ -134,6 +143,7 @@ const close = () => set({ strategy: null })
               <span v-if="beyondLuck(row.luck_chance)" class="beyond-luck">超過運氣範圍</span>
               <span v-else-if="row.luck_chance === null" class="soft">運氣範圍無法判定</span>
             </div>
+            <DistinctGroups :average="row.distinct_groups" :nominal="groups ?? 0" />
             <dl class="metric-grid">
               <div>
                 <dt>實際達標率</dt>
@@ -199,6 +209,7 @@ const close = () => set({ strategy: null })
                 <td>
                   <button type="button" class="link" @click="open(row.code)">{{ row.title }}</button>
                   <span class="soft code">{{ row.code }}</span>
+                  <DistinctGroups :average="row.distinct_groups" :nominal="groups ?? 0" />
                   <span v-if="beyondLuck(row.luck_chance)" class="beyond-luck">超過運氣範圍</span>
                   <span v-if="row.same_as" class="soft code">組合與 {{ row.same_as }} 相同</span>
                   <span v-else-if="twins(row.code) && !everything" class="soft code"
@@ -231,6 +242,7 @@ const close = () => set({ strategy: null })
               </div>
               <span class="soft">沒有名次</span>
             </div>
+            <DistinctGroups :average="row.distinct_groups" :nominal="groups ?? 0" />
             <dl class="metric-grid">
               <div>
                 <dt>實際達標率</dt>
@@ -274,6 +286,7 @@ const close = () => set({ strategy: null })
                 <td>
                   <button type="button" class="link" @click="open(row.code)">{{ row.title }}</button>
                   <span class="soft code">{{ row.code }}</span>
+                  <DistinctGroups :average="row.distinct_groups" :nominal="groups ?? 0" />
                 </td>
                 <td class="number">{{ percent(row.rate) }}</td>
                 <td class="number"><GainValue :value="row.difference" /></td>
