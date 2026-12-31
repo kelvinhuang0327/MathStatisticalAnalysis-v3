@@ -34,7 +34,7 @@ from msa.details import records, segments
 from msa.groups import pack_outcome
 from msa.periods import BOUNDARIES
 from msa.store import State, Store, StoreError
-from msa.strategies import find, pick_all
+from msa.strategies import BEST_LAYOUT, find, pick_all
 from msa.strategies.base import Draw, Target
 from msa.strategies.methods import Formula
 from test_strategies import draws
@@ -61,7 +61,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setattr(places, "DATABASE", tmp_path / "data" / "msa.db")
     monkeypatch.setattr(core, "NEEDED_BYTES", 0)
     monkeypatch.setattr(core, "ADDED", dict.fromkeys(BOUNDARIES, ()))
-    monkeypatch.setattr(core, "WORKERS", 2)
+    monkeypatch.setattr(core, "WORKERS", 1)
     monkeypatch.setattr(core, "PIECES_PER_WORKER", 2)  # 分成好幾批
     monkeypatch.setattr(core, "PERIODS_PER_PIECE", 10)
     places.DATABASE.parent.mkdir()
@@ -235,6 +235,49 @@ def test_layout_version_reuses_its_parent(monkeypatch: pytest.MonkeyPatch) -> No
     assert together == [strategy.pick(history, target) for strategy in strategies]
 
 
+def test_best_layout_registers_under_its_parent_and_shares_backfill_work(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run()  # 完成既有策略，讓下方工作只含母策略與新版本
+    parent = "t539_biglotto_mwsc_3bet__source_parity_v1"
+    best = parent + BEST_LAYOUT
+    store = Store(places.DATABASE)
+    parent_id = store.add_strategy("T539", parent, find("T539", parent).groups)
+    parent_version = store.add_version(parent_id, "v1", "code", {})
+    store.activate(parent_version)
+    monkeypatch.setattr(core, "ADDED", {"T539": (best,)})
+    core.register(store, "T539")
+    child_version, linked_parent = store.db.execute(
+        "SELECT v.id,v.parent FROM version v JOIN strategy s ON s.id=v.strategy WHERE s.name=?",
+        (best,),
+    ).fetchone()
+    pieces, problems = plan(store, "T539")
+    store.close()
+
+    assert linked_parent == parent_version
+    assert not problems and pieces
+    assert all({member.name for member in piece.members} == {parent, best} for piece in pieces)
+    assert all(
+        {member.version for member in piece.members} == {parent_version, child_version}
+        for piece in pieces
+    )
+
+    calls = []
+    original = Formula.pick
+
+    def counted(self: Formula, *args: Any) -> Any:
+        calls.append(self)
+        return original(self, *args)
+
+    monkeypatch.setattr(Formula, "pick", counted)
+    rows = draws("T539", 200)
+    strategies = [find("T539", name) for name in (parent, best)]
+    target = Target(rows[-1].draw, rows[-1].date)
+    picked = pick_all(strategies, rows[:-1], target)
+    assert len(calls) == 1
+    assert picked == [strategy.pick(rows[:-1], target) for strategy in strategies]
+
+
 def test_a_changed_program_is_not_mixed_with_stored_results(home: Path) -> None:
     """存好的組合和現在算出來的不同時，不補算這個策略，其他的照常。"""
     store = Store(places.DATABASE)
@@ -335,7 +378,10 @@ def add_period(days: int, *, period: int | None = None) -> int:
     """加入一期，日期是今天的幾天後。這樣就能決定下一期過了截止時間沒有。"""
     store = Store(places.DATABASE)
     (last,) = store.db.execute("SELECT max(period) FROM period").fetchone()
-    period = period or last + 1
+    if not period:
+        assert last is not None
+        period = last + 1
+    assert period is not None
     day = (date.today() + timedelta(days)).isoformat()
     store.add_periods("T539", [(period, day, pack_outcome("T539", range(1, 6)))])
     store.close()
