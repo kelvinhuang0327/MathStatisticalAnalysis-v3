@@ -48,7 +48,13 @@ const ROWS = [
     row(index + 1, index === 0 ? { distinct_groups: 4.7 } : index === 1 ? { distinct_groups: 4.75 } : {}),
   ),
   row(13, { rank: 1, same_as: 'B-0001' }),
-  row(14, { rank: null, rate: null, difference: null, reason: '期數不足 740 / 750（暖機 10 期）' }),
+  row(14, {
+    rank: null,
+    rate: null,
+    difference: null,
+    reason: '期數不足 740 / 750（暖機 10 期）',
+    distinct_groups: 4.7,
+  }),
 ]
 
 const DETAIL: StrategyPage = {
@@ -164,6 +170,8 @@ test('只標示平均不同組合少於名目組數 95% 的策略', async () => 
   expect(app.get('.mobile-metrics').text()).toContain('實際不同的組合約 4.7 組')
   expect(app.get('table.ranking tbody tr').text()).toContain('實際不同的組合約 4.7 組')
   expect(app.get('table.ranking tbody tr:nth-child(2)').text()).not.toContain('實際不同的組合')
+  expect(app.get('.unranked-metrics').text()).toContain('實際不同的組合約 4.7 組')
+  expect(app.get('details table tbody tr').text()).toContain('實際不同的組合約 4.7 組')
   await app.get('table.ranking tbody button').trigger('click')
   await flushPromises()
   const drawer = app.get('dialog')
