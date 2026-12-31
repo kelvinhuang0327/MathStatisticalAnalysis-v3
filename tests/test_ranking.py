@@ -85,6 +85,8 @@ def test_gains_split_the_difference(store: Store) -> None:
         plain = [(tuple(n + 1 for n in range(39) if g >> n & 1), None) for g in packed]
         ways = reference.count("T539", plain)["T539-1"]
         baseline = reference.random_baseline(["T539-1"], 2)
+        assert row.rate is not None and row.expected is not None
+        assert row.structure_gain is not None and row.prediction_gain is not None
         assert row.expected == Fraction(ways, reference.outcomes("T539"))
         assert row.structure_gain == row.expected - baseline
         assert row.prediction_gain == row.rate - row.expected
@@ -358,8 +360,13 @@ def test_random_strategies_average_out_to_the_baseline(tmp_path: Path) -> None:
         add(store, f"random-{number}", results, groups=2)
     rows = rank(store, "T539", 2, Window.RECENT_50).rows
     assert len(rows) == 100 and all(row.rank for row in rows)
-    assert abs(sum(row.structure_gain for row in rows) / 100) < 0.001
-    assert abs(sum(row.prediction_gain for row in rows) / 100) < 0.02
+    structure = prediction = Fraction()
+    for row in rows:
+        assert row.structure_gain is not None and row.prediction_gain is not None
+        structure += row.structure_gain
+        prediction += row.prediction_gain
+    assert abs(structure / 100) < 0.001
+    assert abs(prediction / 100) < 0.02
     assert OUTCOMES["T539"] == reference.outcomes("T539")
 
 
