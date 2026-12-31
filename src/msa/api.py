@@ -32,6 +32,7 @@ from msa.answers import (
     LevelsPage,
     Measured,
     NextPage,
+    NightlyStatus,
     Options,
     PeriodContent,
     PeriodRecord,
@@ -43,18 +44,20 @@ from msa.answers import (
     SegmentInfo,
     StrategyPage,
     SystemStatus,
+    TrackingStatus,
     WindowOption,
     WindowResult,
     WorkStatus,
 )
 from msa.backfill import BackfillError, Runner, ahead, missing
+from msa.chance import OUTCOMES
 from msa.groups import unpack
 from msa.intake import MANUAL, Conflict, Found, Intake, IntakeError, Updated, check
 from msa.naming import title
-from msa.periods import following
+from msa.periods import Phase, following
 from msa.places import DATABASE, WORK, work_states
 from msa.ranking import RankingError, Row, Window, measure, rank
-from msa.store import Store, StoreError
+from msa.store import FIXED_AHEAD, Store, StoreError
 
 WINDOWS = {
     "750": Window.RECENT_750,
@@ -66,33 +69,115 @@ RECORDS_PER_PAGE = 20
 TAIWAN = timezone(timedelta(hours=8))
 PARALLEL_START = date(2026, 12, 31)
 BACKUP_NAME = re.compile(r"msa-[0-9]{8}-[0-9]{6}\.db\.gz\Z")
+NIGHTLY_MARK = re.compile(r"^== ([0-9-]{10} [0-9:]{8}) (?:開始|結束代碼 ([0-9]+))$", re.MULTILINE)
+NIGHTLY_TAIL = 64 * 1024
+NIGHTLY_OVERDUE = timedelta(hours=26)
+# 紀錄裡出現的字句換成一句白話原因；排在前面的優先。
+NIGHTLY_REASONS = (
+    (("無法確認連到的是官方網站", "連不上官方網站"), "連不上官方網站，請確認網路。"),
+    (("資料格式和以前不同",), "官方網站的資料格式改變了，暫時讀不到。"),
+    (("有不同的內容",), "同一期有不同的內容，需要你選擇。"),
+    (("缺第",), "中間缺了期次，之後的先沒有加入。"),
+    (("空間不足",), "磁碟空間不足。"),
+    (("備份失敗",), "備份沒有完成。"),
+    (("另存失敗", "清理舊的另存備份失敗"), "另一份備份沒有存好；本機備份不受影響。"),
+)
 
 
 def _backup_status(now: datetime) -> tuple[BackupStatus | None, bool]:
     """檔名的時間是台灣時間；讀取失敗不影響其餘狀態。"""
     try:
         folder = places.backup_folder()
-        found = []
-        for path in folder.iterdir():
-            if not BACKUP_NAME.fullmatch(path.name):
-                continue
-            try:
-                stamp = datetime.strptime(path.name, "msa-%Y%m%d-%H%M%S.db.gz").replace(
-                    tzinfo=TAIWAN
-                )
-            except ValueError:
-                continue
-            info = path.stat()
-            if stat.S_ISREG(info.st_mode):
-                found.append((stamp, info.st_size))
+        for _ in range(3):
+            found, vanished = [], False
+            for path in folder.iterdir():
+                if not BACKUP_NAME.fullmatch(path.name):
+                    continue
+                try:
+                    stamp = datetime.strptime(path.name, "msa-%Y%m%d-%H%M%S.db.gz").replace(
+                        tzinfo=TAIWAN
+                    )
+                    info = path.stat()
+                except ValueError:
+                    continue
+                except FileNotFoundError:
+                    vanished = True  # 新的備份剛放好、舊的剛刪掉，重新列一次
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    found.append((stamp, info.st_size))
+            if not vanished:
+                break
         if not found:
-            return None, False
+            return None, vanished
         stamp, size = max(found)
         return BackupStatus(time=stamp, size=size, overdue=now - stamp > timedelta(days=2)), False
     except FileNotFoundError:
         return None, False
     except OSError:
         return None, True
+
+
+def _nightly_status(log: Path | None, now: datetime) -> NightlyStatus:
+    """排程紀錄只讀檔尾，看最後一次的開始與結束代碼；原始內容不外露。"""
+    none = NightlyStatus(result="沒有紀錄", at=None, reason="還沒有自動更新的紀錄。", overdue=False)
+    if log is None:
+        return none
+    try:
+        with log.open("rb") as file:
+            file.seek(max(0, file.seek(0, 2) - NIGHTLY_TAIL))
+            text = file.read().decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return none
+    except OSError:
+        return none.model_copy(update={"result": "無法讀取", "reason": "讀不到自動更新的紀錄。"})
+    last, output, begin = None, "", 0
+    for last in NIGHTLY_MARK.finditer(text):
+        if last[2] is None:
+            begin = last.end()
+        else:
+            output = text[begin : last.start()]
+    if last is None:
+        return none
+    at = datetime.strptime(last[1], "%Y-%m-%d %H:%M:%S").replace(tzinfo=TAIWAN)
+    if last[2] is None:
+        result, reason = "沒有跑完", "只有開始、沒有結束：可能還在更新，或中途被中斷。"
+    elif last[2] == "0":
+        result, reason = "成功", "更新、計算與備份都完成了。"
+    elif last[2] == "130":
+        result, reason = "失敗", "更新在完成前被停止。"
+    else:
+        result = "失敗"
+        reason = next(
+            (plain for words, plain in NIGHTLY_REASONS if any(word in output for word in words)),
+            "有步驟沒有完成。請按「更新到最新」查看原因。",
+        )
+    return NightlyStatus(result=result, at=at, reason=reason, overdue=now - at > NIGHTLY_OVERDUE)
+
+
+def _tracking(store: Store, category: str) -> TrackingStatus:
+    """只看切換後的期次。先算每個啟用策略自己的比率，再取平均。"""
+    after = (category, Phase.AFTER)
+    active = (
+        "FROM period p CROSS JOIN strategy s ON s.category=p.category "
+        "JOIN version v ON v.strategy=s.id AND v.active=1 "
+    )
+    where = "WHERE p.category=? AND p.phase=?"
+    (periods,) = store.db.execute(f"SELECT count(*) FROM period p {where}", after).fetchone()
+    (fixed,) = store.db.execute(
+        f"SELECT count(DISTINCT p.period) {active}"
+        f"JOIN result r ON r.version=v.id AND r.period=p.period {where} AND {FIXED_AHEAD}",
+        after,
+    ).fetchone()
+    rate, ways = store.db.execute(
+        "SELECT avg(rate),avg(ways) FROM (SELECT avg(c.success) AS rate,avg(c.ways) AS ways "
+        f"{active}JOIN score c ON c.version=v.id AND c.period=p.period {where} GROUP BY v.id)",
+        after,
+    ).fetchone()
+    expected = None if ways is None else ways / OUTCOMES[category]
+    return TrackingStatus(
+        category=category, periods=periods, fixed=fixed, rate=rate, expected=expected,
+        difference=None if expected is None else rate - expected,
+    )  # fmt: skip
 
 
 def _measured(row: Row) -> Measured:
@@ -215,6 +300,7 @@ def create_app(
     source: upcoming.Source = lambda _: None,
     runner: Runner | None = None,
     intake: Intake | None = None,
+    log: Path | None = None,
 ) -> FastAPI:
     working = runner or Runner()
     incoming = intake or Intake()
@@ -410,6 +496,7 @@ def create_app(
     def status() -> SystemStatus:
         with reading() as store:
             categories = [_category_status(store, category) for category in CATEGORIES]
+            tracking = [_tracking(store, category) for category in CATEGORIES]
         file = database.stat()
         now = datetime.now(TAIWAN)
         backup, backup_unavailable = _backup_status(now)
@@ -421,6 +508,8 @@ def create_app(
             backup=backup,
             backup_unavailable=backup_unavailable,
             parallel_day=(now.date() - PARALLEL_START).days + 1,
+            nightly=_nightly_status(log, now),
+            tracking=tracking,
             categories=categories,
             work=[
                 WorkStatus(title=WORK[purpose], running=running)

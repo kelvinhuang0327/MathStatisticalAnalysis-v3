@@ -64,8 +64,7 @@ const skippedText = computed(() => {
 })
 
 const two = (number: number) => String(number).padStart(2, '0')
-const cardKey = (item: Proposed, prefix: string) =>
-  `${prefix}:${item.code ?? item.title}:${item.groups}`
+const cardKey = (item: Proposed) => `${item.code ?? item.title}:${item.groups}`
 const strategyLink = (categoryName: string, groups: number, code: string) =>
   `#/ranking?category=${categoryName}&groups=${groups}&strategy=${code}`
 const lineText = (item: Proposed, group: number[], index: number) => {
@@ -157,7 +156,7 @@ async function copy(item: Proposed, key: string) {
 
       <article
         v-for="item in visible"
-        :key="cardKey(item, 'db')"
+        :key="cardKey(item)"
         class="proposal"
       >
         <header>
@@ -172,8 +171,8 @@ async function copy(item: Proposed, key: string) {
             </template>
             <template v-else>{{ item.title }}</template>
           </h2>
-          <button type="button" @click="copy(item, cardKey(item, 'db'))">
-            {{ copied === cardKey(item, 'db') ? '已複製' : `複製 ${item.groups} 組` }}
+          <button type="button" @click="copy(item, cardKey(item))">
+            {{ copied === cardKey(item) ? '已複製' : `複製 ${item.groups} 組` }}
           </button>
         </header>
         <p v-if="(item.strategies?.length ?? 0) === 1 && item.strategies![0]!.reason" class="reason">
@@ -214,36 +213,6 @@ async function copy(item: Proposed, key: string) {
       </p>
     </template>
 
-    <p v-if="data.legacy_note" class="soft legacy-note">{{ data.legacy_note }}</p>
-    <div v-if="data.legacy.length" class="legacy-section">
-      <h2 class="section-heading">來源：舊系統</h2>
-      <article
-        v-for="item in data.legacy"
-        :key="cardKey(item, 'legacy')"
-        class="proposal"
-      >
-        <header>
-          <h2>{{ item.title }}</h2>
-          <button type="button" @click="copy(item, cardKey(item, 'legacy'))">
-            {{ copied === cardKey(item, 'legacy') ? '已複製' : `複製 ${item.groups} 組` }}
-          </button>
-        </header>
-        <p class="soft">
-          來源：舊系統。期望達標率 {{ percent(item.expected) }}，隨機基準
-          {{ percent(item.baseline) }}，結構增益
-          <GainValue :value="item.structure_gain" /> 個百分點
-        </p>
-        <ol class="numbers">
-          <li v-for="(group, index) in item.numbers" :key="index">
-            <span v-for="number in group" :key="number" class="ball">{{ two(number) }}</span>
-            <span v-if="item.seconds?.[index] !== undefined" class="ball second"
-              >＋{{ two(item.seconds[index]!) }}</span
-            >
-          </li>
-        </ol>
-      </article>
-    </div>
-
     <p v-if="failed" role="alert" class="problem">
       瀏覽器不允許複製。請直接選取上面的號碼。
     </p>
@@ -280,15 +249,5 @@ async function copy(item: Proposed, key: string) {
 .ball.second {
   margin-left: 4px;
   color: var(--accent);
-}
-
-.legacy-note {
-  margin-top: 16px;
-}
-
-.section-heading {
-  margin: 24px 0 8px;
-  font-size: 16px;
-  color: var(--ink-soft);
 }
 </style>

@@ -131,8 +131,6 @@ export interface NextPage {
   sizes: GroupCount[]
   skipped: Record<string, number>
   proposals: Proposed[]
-  legacy: Proposed[]
-  legacy_note: string | null
 }
 
 export interface Backfill {
@@ -172,6 +170,15 @@ export interface SystemStatus {
   backup: { time: string; size: number; overdue: boolean } | null
   backup_unavailable: boolean
   parallel_day: number
+  nightly: { result: string; at: string | null; reason: string; overdue: boolean }
+  tracking: {
+    category: string
+    periods: number
+    fixed: number
+    rate: number | null
+    expected: number | null
+    difference: number | null
+  }[]
   categories: {
     category: string
     periods: number
