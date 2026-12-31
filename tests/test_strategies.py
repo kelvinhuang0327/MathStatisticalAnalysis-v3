@@ -8,6 +8,9 @@ from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable
 from datetime import date, timedelta
 from hashlib import sha256
+from importlib import import_module
+from inspect import unwrap
+from types import CodeType, FunctionType, ModuleType
 
 import pytest
 
@@ -26,7 +29,8 @@ from msa.strategies.base import (
 )
 from msa.strategies.catalog import ADDED, ENTRIES
 from msa.strategies.layouts import best_layouts, fixed_layout, improved, on_best_layout
-from msa.strategies.methods import Fixed
+from msa.strategies.lookahead import no_rank_reason
+from msa.strategies.methods import Fixed, Layout, Source, SourceOrder, _load
 
 
 def draws(category: str, count: int) -> tuple[Draw, ...]:
@@ -414,6 +418,69 @@ def test_unknown_names_and_missing_layouts_are_errors() -> None:
         find("B649", "沒有這個策略")
     with pytest.raises(ValueError, match="沒有 30 組"):
         on_best_layout("P638", [(1, 2, 3, 4, 5, 6, 1)] * 30)
+
+
+LISTED = (
+    "b649.wave5:_elite_seven_portfolio",
+    "b649.composite_quick_predict_5bet:BigLottoCompositeQuickPredict5BetAdapter",
+    "shared.portable_wave4:_elite_7bet",
+    "b649.source_wave29:_source_rows",
+)
+"""參數用到未來資料的四支程式。"""
+
+
+def _used(value: object) -> list[object]:
+    """這個函式、類別或集合直接用到的東西。只看我們自己的程式。"""
+    if isinstance(value, staticmethod | classmethod):
+        return [value.__func__]
+    if isinstance(value, property):
+        return [value.fget]
+    if isinstance(value, list | tuple | set | frozenset):
+        return list(value)
+    if isinstance(value, dict):
+        return list(value.values())
+    if isinstance(value, type):
+        ours = [base for base in value.__mro__ if base.__module__.startswith("msa.")]
+        return [item for base in ours for item in vars(base).values()]
+    if isinstance(value, FunctionType):
+        function, codes, names = unwrap(value), [unwrap(value).__code__], set[str]()
+        for code in codes:  # 裡面的小函式也要看
+            names.update(code.co_names)
+            codes.extend(item for item in code.co_consts if isinstance(item, CodeType))
+        found = [function.__globals__[name] for name in names if name in function.__globals__]
+        modules = [item for item in found if isinstance(item, ModuleType)]
+        ours = [item for item in modules if item.__name__.startswith("msa.")]
+        return [*found, *(getattr(item, name) for item in ours for name in names & set(dir(item)))]
+    return [type(value)] if type(value).__module__.startswith("msa.") else []
+
+
+def _programs(category: str, name: str) -> set[int]:
+    """這個策略執行得到的全部程式。"""
+    method = find(category, name).method
+    while isinstance(method, Layout | SourceOrder):
+        method = method.parent
+    if isinstance(method, Fixed):
+        return set()
+    if isinstance(method, Source):
+        start = import_module(f"msa.strategies.{method.module}").GENERATE
+    else:
+        start = _load(method.path)
+    seen, waiting = dict[int, object](), [start]
+    while waiting:
+        if id(value := waiting.pop()) not in seen:
+            seen[id(value)] = value
+            waiting.extend(_used(value))
+    return set(seen)
+
+
+def test_strategies_running_a_listed_program_are_listed() -> None:
+    """名單裡的程式只要被用到，用它的策略也一定沒有名次；沒用到的不能誤擋。"""
+    listed = {id(_load(path)) for path in LISTED}
+    names = {(c, n) for table in (ENTRIES, ADDED) for c, found in table.items() for n in found}
+    names |= {(c, name + LAYOUT) for c, name in names if not name.endswith(LAYOUT)}
+    using = {key for key in names if _programs(*key) & listed}
+    assert using == {key for key in names if no_rank_reason(*key)}
+    assert len([name for _, name in using if not name.endswith(LAYOUT)]) == 8
 
 
 def test_only_earlier_periods_are_accepted(history: dict[str, tuple[Draw, ...]]) -> None:

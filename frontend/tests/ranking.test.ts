@@ -157,6 +157,23 @@ test('較慢的舊請求不會蓋掉新的結果', async () => {
   expect(names()).toEqual(['newer'])
 })
 
+test('沒有名次的策略在詳情與相關策略都說明原因', async () => {
+  const reason = '參數用到未來資料：依據超過挑選期終點'
+  const result = row(1, { rank: null, reason })
+  answers['/api/strategies/B-0001'] = () => ({
+    ...DETAIL,
+    windows: DETAIL.windows.map((item) => ({ ...item, result })),
+    related: [{ relation: '結構版', groups: 5, result: row(30, { rank: null, reason: '另一個原因' }) }],
+  })
+  window.history.replaceState(null, '', '#/ranking?strategy=B-0001')
+  await start()
+  const text = app.get('dialog').text()
+  expect(text.split(reason)).toHaveLength(2) // 各期間原因相同，只列一次
+  expect(text).toContain(`沒有名次：${reason}`)
+  expect(text).toContain('26.53%') // 成績照樣看得到
+  expect(text).toContain('另一個原因')
+})
+
 test('詳情有各期間成績、走勢、分段與相關策略，按上一頁會關閉', async () => {
   await start()
   await app.get('table.ranking tbody button').trigger('click')

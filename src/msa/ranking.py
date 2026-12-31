@@ -3,6 +3,7 @@
 - 期數由系統指定：同一張排行的每個策略，都用完全相同的一份期號清單。
 - 組數是策略身分的一部分：一次只排一種組數。
 - 缺任何一期就不給名次，並說明原因；不縮小分母，也不把缺的當成未達標。
+- 參數用到未來資料的策略保留成績，但不給名次，也不影響其他策略的名次。
 - 只用挑選期，不讀之後的期次。
 """
 
@@ -17,6 +18,7 @@ from typing import NamedTuple
 from msa.chance import OUTCOMES, random_chance
 from msa.periods import Phase
 from msa.store import State, Store
+from msa.strategies.lookahead import no_rank_reason
 
 
 class Window(StrEnum):
@@ -141,7 +143,8 @@ def _summarize(
     store: Store, category: str, code: str, name: str, version: int,
     periods: Sequence[int], baseline: Fraction,
 ) -> tuple[Row, str | None]:  # fmt: skip
-    """一個策略在這份期號清單上的成績；期數完整時一併回傳全部組合的指紋。"""
+    """一個策略在這份期號清單上的成績；可以排名時一併回傳全部組合的指紋。"""
+    barred = no_rank_reason(category, name)
     found = store.db.execute(
         "SELECT r.state,r.groups,c.success,c.ways FROM result r "
         "LEFT JOIN score c ON c.version=r.version AND c.period=r.period "
@@ -158,19 +161,21 @@ def _summarize(
         waiting["沒有結果"] = total - len(found)
         details = "、".join(f"{state} {count} 期" for state, count in waiting.items() if count)
         reason = f"期數不足 {len(scored)} / {total}（{details}）"
-        return Row(code, name, None, reason, len(scored), total - len(scored)), None
+        return Row(code, name, None, barred or reason, len(scored), total - len(scored)), None
 
     successes = sum(success for _, success, _ in scored)
     rate = Fraction(successes, total)
     expected = Fraction(sum(ways for _, _, ways in scored), OUTCOMES[category] * total)
-    digest = hashlib.sha256()
-    for played, _, _ in scored:  # 組的先後不影響成績，排序後再比
-        digest.update(b"".join(sorted(played[i : i + 8] for i in range(0, len(played), 8))))
     row = Row(
-        code, name, None, None, total, 0, successes, rate,
+        code, name, None, barred, total, 0, successes, rate,
         difference=rate - baseline, expected=expected,
         structure_gain=expected - baseline, prediction_gain=rate - expected,
     )  # fmt: skip
+    if barred:
+        return row, None
+    digest = hashlib.sha256()
+    for played, _, _ in scored:  # 組的先後不影響成績，排序後再比
+        digest.update(b"".join(sorted(played[i : i + 8] for i in range(0, len(played), 8))))
     return row, digest.hexdigest()
 
 

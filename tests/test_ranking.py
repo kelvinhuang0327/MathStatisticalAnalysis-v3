@@ -9,9 +9,10 @@ import reference
 from msa.chance import OUTCOMES
 from msa.groups import pack, pack_outcome
 from msa.periods import BOUNDARIES
-from msa.ranking import Ranking, RankingError, Row, Window, rank
+from msa.ranking import Ranking, RankingError, Row, Window, measure, rank
 from msa.scoring import score_version
 from msa.store import State, Store
+from msa.strategies.lookahead import FUTURE, USES
 
 DAY = "2026-01-01"
 WIN, WIN_TOO = pack("T539", [1, 2, 30, 31, 32]), pack("T539", [1, 2, 33, 34, 35])
@@ -117,6 +118,92 @@ def test_a_missing_middle_period_means_no_rank(store: Store) -> None:
     assert ranked(store)["hole"].reason == "期數不足 0 / 50（尚未計分 49 期、沒有結果 1 期）"
     score_version(store, version)
     assert ranked(store)["hole"].reason == "期數不足 49 / 50（沒有結果 1 期）"
+
+
+# 參數用到未來資料：保留成績，不給名次
+
+_B = "legacy_biglotto__predict_biglotto_elite7__eb46a9856446"
+NO_RANK = {
+    "B649": (
+        _B,
+        f"{_B}_layout",
+        f"{_B}__disjoint_repair_v1",
+        f"{_B}__disjoint_repair_v1_layout",
+        "legacy_composite__quick_predict_5bet_ts3_markov_freqort",
+        "legacy_composite__quick_predict_5bet_ts3_markov_freqort_layout",
+        "research_k5_switch_r9_orthogonal_quick_251",
+        "research_k5_switch_r9_orthogonal_quick_251_layout",
+        "legacy_biglotto__backtest_biglotto_7bet_optimized__2881417de6f8",
+        "legacy_biglotto__verify_elite7_claim__937afa8d6133",
+    ),
+    "P638": ("power_biglotto_elite_7bet", "power_biglotto_elite_7bet_layout"),
+    "T539": ("t539_biglotto_elite_7bet", "t539_biglotto_elite_7bet_layout"),
+}
+"""逐一寫出來，不從名單推算，才看得出名單少了誰。"""
+
+
+@pytest.fixture(scope="module")
+def crowded(tmp_path_factory: pytest.TempPathFactory) -> Store:
+    """每個類別 910 期。名單裡的策略每期都達標，另外兩個普通策略分別達標一半與三分之一。"""
+    store = Store(tmp_path_factory.mktemp("crowded") / "store", create=True)
+    drawn = {"B649": ([1, 2, 3, 4, 5, 6], 7), "P638": ([1, 2, 3, 4, 5, 6], 1)}
+    for category, names in NO_RANK.items():
+        end = BOUNDARIES[category].selection_end
+        numbers, second = drawn.get(category, ([1, 2, 3, 4, 5], None))
+        periods = list(range(end - 909, end + 1))
+        actual = pack_outcome(category, numbers, second)
+        store.add_periods(category, [(period, DAY, actual) for period in periods])
+        extra = [] if category != "P638" else [1]
+        win = pack(category, numbers, *extra)
+        lose = pack(category, [n + 20 for n in numbers], *([2] if extra else []))
+        for groups in (1, 5, 7):
+            for name, every in [*((name, 1) for name in names), ("half", 2), ("third", 3)]:
+                version = store.add_version(
+                    store.add_strategy(category, name, groups), "v1", "code", {}
+                )
+                store.activate(version)
+                played = ((win,) * groups, (lose,) * groups)
+                store.add_results(
+                    version,
+                    [(p, State.COMPLETE, played[i % every > 0]) for i, p in enumerate(periods)],
+                )
+                score_version(store, version)
+    return store
+
+
+@pytest.mark.parametrize("window", Window)
+@pytest.mark.parametrize("groups", [1, 5, 7])
+@pytest.mark.parametrize("category", NO_RANK)
+def test_parameters_from_future_data_never_get_a_rank(
+    crowded: Store, category: str, groups: int, window: Window
+) -> None:
+    """成績再好也沒有名次；成績照樣看得到，其他策略的名次就像它們不存在。"""
+    result = rank(crowded, category, groups, window)
+    rows = {row.name: row for row in result.rows}
+    assert set(rows) == {*NO_RANK[category], "half", "third"}
+    assert [(row.name, row.rank) for row in result.rows[:2]] == [("half", 1), ("third", 2)]
+    for name in NO_RANK[category]:
+        row = rows[name]
+        assert (row.rank, row.same_as) == (None, None)
+        assert "用到未來資料" in (row.reason or "")
+        assert (row.rate, row.evaluated, row.missing) == (1, len(result.periods), 0)
+        assert measure(crowded, row.code, window) == row
+
+
+def test_a_strategy_using_a_listed_one_says_which(crowded: Store) -> None:
+    rows = {row.name: row for row in rank(crowded, "B649", 5, Window.RECENT_50).rows}
+    reason = rows["research_k5_switch_r9_orthogonal_quick_251_layout"].reason
+    assert reason == "使用「composite quick ts3 markov freqort」的結果，它的參數用到未來資料"
+    listed = {(c, name) for table in (FUTURE, USES) for c, names in table.items() for name in names}
+    plain = {(c, n) for c, names in NO_RANK.items() for n in names if not n.endswith("_layout")}
+    assert listed == plain
+
+
+def test_the_reason_stays_when_periods_are_missing_too(store: Store) -> None:
+    add(store, "t539_biglotto_elite_7bet", wins(40)[:40])
+    row = ranked(store)["t539_biglotto_elite_7bet"]
+    assert (row.rank, row.rate, row.missing) == (None, None, 10)
+    assert "用到未來資料" in (row.reason or "")
 
 
 def test_ties_share_a_rank_and_identical_groups_are_pointed_out(store: Store) -> None:
