@@ -160,7 +160,7 @@ EXPECTED = {
         "b649.wave8": "f9562404f6ec",
         "b649.wave9": "77f076453c71",
         "b649.wide_marginal_coverage": "84e61ef7eeca",
-        "fixed": "e444c515ba0c",
+        "fixed": "24701052da56",
     },
     "P638": {
         "fixed": "5797c9259b94",
