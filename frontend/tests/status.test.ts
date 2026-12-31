@@ -9,6 +9,8 @@ const status: SystemStatus = {
   database_changed_at: '2026-12-31T12:00:00+08:00',
   backup: null, backup_unavailable: false, parallel_day: 1,
   categories: [], work: [],
+  nightly: { result: '沒有紀錄', at: null, reason: '還沒有自動更新的紀錄。', overdue: false },
+  tracking: [],
   backfill: { running: false, stopping: false, done: 0, total: null, problems: [], error: null },
   intake: null,
 }
@@ -56,5 +58,39 @@ test('讀不到備份資料夾時其餘狀態仍顯示', async () => {
   expect(view.text()).toContain('無法讀取備份資料夾')
   expect(view.text()).toContain('第 1 天，共 14 天')
   expect(view.text()).toContain('資料庫')
+  view.unmount()
+})
+
+test.each([
+  ['沒有紀錄', null, false],
+  ['沒有跑完', '2027-01-01T22:00:00+08:00', false],
+  ['失敗', '2027-01-01T22:00:00+08:00', true],
+  ['成功', '2027-01-01T22:00:00+08:00', true],
+])('自動更新：%s', async (result, at, overdue) => {
+  const view = await show({ nightly: { result, at, reason: '一句原因。', overdue } })
+  expect(view.text()).toContain(result)
+  expect(view.text()).toContain('一句原因。')
+  expect(view.text().includes('超過 26 小時沒有更新')).toBe(overdue)
+  view.unmount()
+})
+
+test('切換後追蹤列出數字與限制', async () => {
+  const view = await show({
+    tracking: [
+      { category: 'B649', periods: 3, fixed: 2, rate: 0.5, expected: 0.4, difference: 0.1 },
+      { category: 'P638', periods: 0, fixed: 0, rate: null, expected: null, difference: null },
+    ],
+  })
+  const rows = view.findAll('tbody tr').map((row) => row.text().replace(/\s+/g, ''))
+  expect(rows).toContain('B6493250.00%40.00%▲+10.00')
+  expect(rows).toContain('P63800———')
+  expect(view.text()).toContain('不能用來判斷策略有效')
+  view.unmount()
+})
+
+test('更新到哪一期與還沒計算放在最前面', async () => {
+  const view = await show()
+  const heads = view.find('table').findAll('th').map((cell) => cell.text())
+  expect(heads.slice(0, 3)).toEqual(['類別', '更新到', '還沒計算'])
   view.unmount()
 })

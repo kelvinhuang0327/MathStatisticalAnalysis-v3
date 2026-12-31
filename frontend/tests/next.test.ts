@@ -43,13 +43,6 @@ const NEXT: NextPage = {
     }),
     proposal('low', 0.14),
   ],
-  legacy: [
-    proposal('固定的分散排法', 0.151, {
-      code: null,
-      strategies: [],
-    }),
-  ],
-  legacy_note: null,
 }
 const STATUS: SystemStatus = {
   version: '0.1.0',
@@ -59,6 +52,8 @@ const STATUS: SystemStatus = {
   backup: null,
   backup_unavailable: false,
   parallel_day: 1,
+  nightly: { result: '成功', at: '2026-12-30T22:05:00+08:00', reason: '完成。', overdue: false },
+  tracking: [],
   categories: [
     { category: 'B649', periods: 2093, last: 115000011, last_date: '2026-02-06', strategies: 409, scored: 492555, missing: 351353, next_period: 115000012, ahead: 0, waiting: 409 },
     { category: 'P638', periods: 0, last: null, last_date: null, strategies: 0, scored: 0, missing: 0, next_period: null, ahead: 0, waiting: 0 },
@@ -78,7 +73,6 @@ beforeEach(() => {
       ...NEXT,
       groups: 1,
       proposals: [proposal('single', 0.03, { groups: 1 })],
-      legacy: [],
     },
     '/api/next?category=P638': {
       ...NEXT,
@@ -92,7 +86,6 @@ beforeEach(() => {
           strategies: [{ code: 'P-0001', title: 'pair', reason: null }],
         }),
       ],
-      legacy: [],
     },
     '/api/next?category=T539': {
       ...NEXT,
@@ -102,7 +95,6 @@ beforeEach(() => {
       groups: null,
       sizes: [],
       proposals: [],
-      legacy: [],
     },
     '/api/status': STATUS,
     '/api/levels?category=B649': {
@@ -137,7 +129,7 @@ async function start(hash: string) {
   await flushPromises()
 }
 
-test('顯示期號、截止與固定時間、合併策略與無名次原因、舊系統組合，並可複製', async () => {
+test('顯示期號、截止與固定時間、合併策略與無名次原因，並可複製', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { writeText } })
   await start('#/next')
@@ -150,8 +142,7 @@ test('顯示期號、截止與固定時間、合併策略與無名次原因、�
   expect(text).toContain('alpha')
   expect(text).toContain('beta')
   expect(text).toContain('參數用到未來資料：測試原因')
-  expect(text).toContain('來源：舊系統')
-  expect(text).toContain('固定的分散排法')
+  expect(text).not.toContain('舊系統')
   expect(app.find('.notice').exists()).toBe(false)
   await app.get('article button').trigger('click')
   await flushPromises()
@@ -174,7 +165,7 @@ test('超過 10 列先顯示 10 列，按顯示更多才會展開', async () => 
   const many = Array.from({ length: 12 }, (_, index) =>
     proposal(`s${String(index + 1).padStart(2, '0')}`, 0.2 - index * 0.001),
   )
-  answers['/api/next?category=B649'] = { ...NEXT, proposals: many, legacy: [] }
+  answers['/api/next?category=B649'] = { ...NEXT, proposals: many }
   await start('#/next')
   expect(app.findAll('article.proposal')).toHaveLength(10)
   await app.findAll('button').find((b) => b.text().includes('顯示更多'))!.trigger('click')
@@ -185,20 +176,17 @@ test('超過 10 列先顯示 10 列，按顯示更多才會展開', async () => 
   expect(app.findAll('article.proposal')).toHaveLength(10)
 })
 
-test('過截止時間、跳過狀態、舊檔說明分開顯示，換組數會重新讀取', async () => {
+test('過截止時間、跳過狀態、分開顯示，換組數會重新讀取', async () => {
   answers['/api/next?category=B649'] = {
     ...NEXT,
     expired: true,
     skipped: { 失敗: 2, 組數不同: 1 },
-    legacy: [],
-    legacy_note: '舊系統的預測檔格式不同：x.json',
   }
   await start('#/next')
   const notices = app.findAll('.notice').map((node) => node.text())
   expect(notices[0]).toContain('已過截止時間')
   expect(notices[0]).toContain('已固定的組合')
   expect(notices[1]).toContain('失敗 2 個、組數不同 1 個')
-  expect(app.text()).toContain('舊系統的預測檔格式不同：x.json')
   await app.get('input[name=groups][value="1"]').setValue()
   await flushPromises()
   expect(app.findAll('article h2').map((item) => item.text())).toEqual(['single'])
