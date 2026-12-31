@@ -208,7 +208,7 @@ def test_strategies_without_a_rank_say_why_everywhere(tmp_path: Path) -> None:
     store.close()
     client = TestClient(create_app(tmp_path, path), base_url="http://127.0.0.1")
     rows = client.get("/api/ranking?category=T539&groups=1&window=50").json()["rows"]
-    barred = [row for row in rows if "elite" in row["title"]]
+    barred = [row for row in rows if row["title"].startswith("早期資料七組")]
     assert len(barred) == 2
     page = client.get(f"/api/strategies/{code_of(path, name)}").json()
     for row in [*barred, *(w["result"] for w in page["windows"]), page["related"][0]["result"]]:
@@ -242,7 +242,7 @@ def test_impossible_conditions_are_explained(
 def test_strategy_page(client: TestClient, database: Path) -> None:
     code = code_of(database, "daily539_apart_1bet")
     body = client.get(f"/api/strategies/{code}").json()
-    assert (body["title"], body["groups"]) == ("apart", 1)
+    assert (body["title"], body["groups"], body["about"]) == ("apart", 1, None)
     assert [(item["window"], item["ranked"]) for item in body["windows"]] == [
         ("300", 2), ("50", 2), ("all", 3),
     ]  # fmt: skip

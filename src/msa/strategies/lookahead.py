@@ -76,5 +76,5 @@ def no_rank_reason(category: str, name: str) -> str | None:
     for used in USES[category].get(name, ()):
         if reason := no_rank_reason(category, used):
             detail = reason.removeprefix("參數用到未來資料：")
-            return f"參數用到未來資料：這個策略用了「{title(used)}」的結果。{detail}"
+            return f"參數用到未來資料：這個策略用了「{title(category, used)}」的結果。{detail}"
     return None

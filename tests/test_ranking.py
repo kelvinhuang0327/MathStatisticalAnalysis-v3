@@ -217,9 +217,7 @@ def test_a_strategy_using_a_listed_one_says_which(crowded: Store) -> None:
     rows = {row.name: row for row in rank(crowded, "B649", 5, Window.RECENT_50).rows}
     reason = rows["research_k5_switch_r9_orthogonal_quick_251_layout"].reason
     assert reason is not None
-    assert reason.startswith(
-        "參數用到未來資料：這個策略用了「composite quick ts3 markov freqort」的結果。"
-    )
+    assert reason.startswith("參數用到未來資料：這個策略用了「五段互斥混合」的結果。")
     assert reason.count("參數用到未來資料：") == 1
     listed = {(c, name) for table in (FUTURE, USES) for c, names in table.items() for name in names}
     plain = {(c, n) for c, names in NO_RANK.items() for n in names if not n.endswith("_layout")}

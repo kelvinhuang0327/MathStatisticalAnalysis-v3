@@ -53,7 +53,7 @@ from msa.backfill import BackfillError, Runner, ahead, missing
 from msa.chance import OUTCOMES
 from msa.groups import unpack
 from msa.intake import MANUAL, Conflict, Found, Intake, IntakeError, Updated, check
-from msa.naming import title
+from msa.naming import about, title
 from msa.periods import Phase, following
 from msa.places import DATABASE, WORK, work_states
 from msa.ranking import RankingError, Row, Window, measure, rank
@@ -180,8 +180,8 @@ def _tracking(store: Store, category: str) -> TrackingStatus:
     )  # fmt: skip
 
 
-def _measured(row: Row) -> Measured:
-    return Measured.model_validate(row._asdict() | {"title": title(row.name)})
+def _measured(category: str, row: Row) -> Measured:
+    return Measured.model_validate(row._asdict() | {"title": title(category, row.name)})
 
 
 def _windows(store: Store, strategy: details.Strategy) -> Iterator[WindowResult]:
@@ -190,6 +190,7 @@ def _windows(store: Store, strategy: details.Strategy) -> Iterator[WindowResult]
             ranking = rank(store, strategy.category, strategy.groups, window)
         except RankingError:
             continue  # 期次還不夠這個期間
+        row = next(row for row in ranking.rows if row.code == strategy.code)
         yield WindowResult(
             window=key,
             label=window,
@@ -197,7 +198,7 @@ def _windows(store: Store, strategy: details.Strategy) -> Iterator[WindowResult]
             baseline=float(ranking.baseline),
             margin=ranking.margin,
             ranked=sum(row.rank is not None and row.same_as is None for row in ranking.rows),
-            result=next(_measured(row) for row in ranking.rows if row.code == strategy.code),
+            result=_measured(strategy.category, row),
         )
 
 
@@ -211,7 +212,7 @@ def _related(
         RelatedStrategy(
             relation=relation,
             groups=other.groups,
-            result=_measured(measure(store, other.code, window)),
+            result=_measured(strategy.category, measure(store, other.code, window)),
         )
         for relation, other in details.related(store, strategy)
     ]
@@ -394,7 +395,7 @@ def create_app(
             margin=found.margin,
             fingerprint=found.fingerprint,
             beyond_luck=found.beyond_luck,
-            rows=[_measured(row) for row in found.rows],
+            rows=[_measured(category, row) for row in found.rows],
         )
 
     @app.get("/api/levels")
@@ -434,7 +435,8 @@ def create_app(
             windows = list(_windows(store, found))
             return StrategyPage(
                 code=found.code,
-                title=title(found.name),
+                title=title(found.category, found.name),
+                about=about(found.category, found.name),
                 category=found.category,
                 groups=found.groups,
                 windows=windows,
