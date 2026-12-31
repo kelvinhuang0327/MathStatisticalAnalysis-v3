@@ -126,6 +126,17 @@ class RecordsPage(BaseModel):
     more: bool
 
 
+class GroupCount(BaseModel):
+    groups: int
+    strategies: int
+
+
+class ProposedStrategy(BaseModel):
+    code: str
+    title: str
+    reason: str | None = None
+
+
 class ProposedGroups(BaseModel):
     title: str
     code: str | None  # 不屬於任何策略時是空的
@@ -134,17 +145,24 @@ class ProposedGroups(BaseModel):
     baseline: float
     structure_gain: float
     numbers: list[list[int]]
+    seconds: list[int] | None = None  # P638 的第二區；其他類別是空的
+    strategies: list[ProposedStrategy] = []
 
 
 class NextPage(BaseModel):
     category: str
-    source: str | None  # 空的代表還沒有產生
+    source: str | None  # 空的代表還沒有固定
     period: int | None = None
-    scheduled_at: datetime | None = None
-    produced_at: datetime | None = None
-    seen_until: int | None = None
+    closes_at: datetime | None = None  # 截止時間（那一期日期的晚上 8 點）
+    fixed_at: datetime | None = None  # 固定的時間
+    seen_until: int | None = None  # 只用到第幾期以前的資料
     expired: bool = False
+    groups: int | None = None
+    sizes: list[GroupCount] = []
+    skipped: dict[str, int] = {}
     proposals: list[ProposedGroups] = []
+    legacy: list[ProposedGroups] = []
+    legacy_note: str | None = None
 
 
 class CategoryStatus(BaseModel):

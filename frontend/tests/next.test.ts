@@ -7,7 +7,7 @@ import { daysSince, points, size } from '../src/format'
 
 const proposal = (title: string, expected: number, changes: Partial<Proposed> = {}): Proposed => ({
   title,
-  code: 'B-0001',
+  code: `B-${title}`,
   groups: 5,
   expected,
   baseline: 0.1455,
@@ -16,21 +16,40 @@ const proposal = (title: string, expected: number, changes: Partial<Proposed> = 
     [1, 2, 3, 4, 5, 26],
     [7, 8, 9, 10, 11, 12],
   ],
+  seconds: null,
+  strategies: [{ code: `B-${title}`, title, reason: null }],
   ...changes,
 })
 const NEXT: NextPage = {
   category: 'B649',
-  source: '舊系統',
+  source: '資料庫',
   period: 116000001,
-  scheduled_at: '2027-01-01T20:30:00+08:00',
-  produced_at: '2026-12-29T14:07:12Z',
+  closes_at: '2027-01-01T20:00:00+08:00',
+  fixed_at: '2026-12-31T10:00:00+08:00',
   seen_until: 115000118,
   expired: false,
-  proposals: [
-    proposal('low', 0.14),
-    proposal('high', 0.153, { code: null }),
-    proposal('single', 0.03, { groups: 1 }),
+  groups: 5,
+  sizes: [
+    { groups: 1, strategies: 1 },
+    { groups: 5, strategies: 3 },
   ],
+  skipped: {},
+  proposals: [
+    proposal('high', 0.153, {
+      strategies: [
+        { code: 'B-0001', title: 'alpha', reason: null },
+        { code: 'B-0002', title: 'beta', reason: '參數用到未來資料：測試原因' },
+      ],
+    }),
+    proposal('low', 0.14),
+  ],
+  legacy: [
+    proposal('固定的分散排法', 0.151, {
+      code: null,
+      strategies: [],
+    }),
+  ],
+  legacy_note: null,
 }
 const STATUS: SystemStatus = {
   version: '0.1.0',
@@ -52,7 +71,36 @@ let app: VueWrapper
 beforeEach(() => {
   answers = {
     '/api/next?category=B649': NEXT,
-    '/api/next?category=T539': { ...NEXT, category: 'T539', source: null, proposals: [] },
+    '/api/next?category=B649&groups=1': {
+      ...NEXT,
+      groups: 1,
+      proposals: [proposal('single', 0.03, { groups: 1 })],
+      legacy: [],
+    },
+    '/api/next?category=P638': {
+      ...NEXT,
+      category: 'P638',
+      groups: 2,
+      sizes: [{ groups: 2, strategies: 1 }],
+      proposals: [
+        proposal('pair', 0.05, {
+          groups: 2,
+          seconds: [2, 7],
+          strategies: [{ code: 'P-0001', title: 'pair', reason: null }],
+        }),
+      ],
+      legacy: [],
+    },
+    '/api/next?category=T539': {
+      ...NEXT,
+      category: 'T539',
+      source: null,
+      fixed_at: null,
+      groups: null,
+      sizes: [],
+      proposals: [],
+      legacy: [],
+    },
     '/api/status': STATUS,
   }
   vi.stubGlobal('fetch', async (path: string) => ({ ok: true, json: async () => answers[path] }))
@@ -68,13 +116,21 @@ async function start(hash: string) {
   await flushPromises()
 }
 
-test('先顯示 5 組，期望達標率高的在前，並可複製', async () => {
+test('顯示期號、截止與固定時間、合併策略與無名次原因、舊系統組合，並可複製', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { writeText } })
   await start('#/next')
-  expect(app.findAll('article h2').map((item) => item.text())).toEqual(['high', 'low'])
-  expect(app.text()).toContain('第 116000001 期')
-  expect(app.text()).toContain('只用到 115000118 期以前的資料')
+  const text = app.text()
+  expect(text).toContain('第 116000001 期')
+  expect(text).toContain('截止')
+  expect(text).toContain('固定，只用到 115000118 期以前的資料')
+  expect(text).toContain('沒有策略能預測下一期')
+  expect(text).toContain('2 個策略的組合相同')
+  expect(text).toContain('alpha')
+  expect(text).toContain('beta')
+  expect(text).toContain('參數用到未來資料：測試原因')
+  expect(text).toContain('來源：舊系統')
+  expect(text).toContain('固定的分散排法')
   expect(app.find('.notice').exists()).toBe(false)
   await app.get('article button').trigger('click')
   await flushPromises()
@@ -82,17 +138,57 @@ test('先顯示 5 組，期望達標率高的在前，並可複製', async () =>
   expect(app.get('article button').text()).toBe('已複製')
 })
 
-test('過了更新時間會提醒，換組數只列同樣組數的組合', async () => {
-  answers['/api/next?category=B649'] = { ...NEXT, expired: true }
+test('P638 顯示與複製都包含第二區', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  await start('#/next?category=P638')
+  expect(app.text()).toContain('＋02')
+  expect(app.text()).toContain('＋07')
+  await app.get('article button').trigger('click')
+  await flushPromises()
+  expect(writeText).toHaveBeenCalledWith('01 02 03 04 05 26 ＋ 02\n07 08 09 10 11 12 ＋ 07')
+})
+
+test('超過 10 列先顯示 10 列，按顯示更多才會展開', async () => {
+  const many = Array.from({ length: 12 }, (_, index) =>
+    proposal(`s${String(index + 1).padStart(2, '0')}`, 0.2 - index * 0.001),
+  )
+  answers['/api/next?category=B649'] = { ...NEXT, proposals: many, legacy: [] }
   await start('#/next')
-  expect(app.get('.notice').text()).toContain('已經過了更新時間')
+  expect(app.findAll('article.proposal')).toHaveLength(10)
+  await app.findAll('button').find((b) => b.text().includes('顯示更多'))!.trigger('click')
+  await flushPromises()
+  expect(app.findAll('article.proposal')).toHaveLength(12)
+  await app.findAll('button').find((b) => b.text().includes('只看前 10 列'))!.trigger('click')
+  await flushPromises()
+  expect(app.findAll('article.proposal')).toHaveLength(10)
+})
+
+test('過截止時間、跳過狀態、舊檔說明分開顯示，換組數會重新讀取', async () => {
+  answers['/api/next?category=B649'] = {
+    ...NEXT,
+    expired: true,
+    skipped: { 失敗: 2, 組數不同: 1 },
+    legacy: [],
+    legacy_note: '舊系統的預測檔格式不同：x.json',
+  }
+  await start('#/next')
+  const notices = app.findAll('.notice').map((node) => node.text())
+  expect(notices[0]).toContain('已過截止時間')
+  expect(notices[0]).toContain('已固定的組合')
+  expect(notices[1]).toContain('失敗 2 個、組數不同 1 個')
+  expect(app.text()).toContain('舊系統的預測檔格式不同：x.json')
   await app.get('input[name=groups][value="1"]').setValue()
+  await flushPromises()
   expect(app.findAll('article h2').map((item) => item.text())).toEqual(['single'])
 })
 
-test('還沒有產生的類別直接說明', async () => {
+test('還沒固定的類別引導到系統狀態頁更新', async () => {
   await start('#/next?category=T539')
-  expect(app.get('.empty').text()).toContain('T539 的下期組合尚未產生')
+  const empty = app.get('.empty').text()
+  expect(empty).toContain('還沒有事前固定的組合')
+  expect(empty).toContain('系統狀態')
+  expect(empty).toContain('更新到最新')
 })
 
 test('系統狀態列出資料、空間與中斷的工作，並提醒資料過舊', async () => {

@@ -21,6 +21,7 @@ from msa.answers import (
     ConflictOption,
     ConflictStatus,
     CurvePoint,
+    GroupCount,
     GroupsOption,
     Health,
     IntakeStatus,
@@ -30,6 +31,7 @@ from msa.answers import (
     PeriodContent,
     PeriodRecord,
     ProposedGroups,
+    ProposedStrategy,
     RankingPage,
     RecordsPage,
     RelatedStrategy,
@@ -95,22 +97,20 @@ def _related(
     ]
 
 
-def _proposed(
-    store: Store, category: str, period: int, proposal: upcoming.Proposal
-) -> ProposedGroups:
-    expected, baseline = upcoming.chances(category, period, proposal.groups)
-    found = store.db.execute(
-        "SELECT code FROM strategy WHERE category=? AND name=? AND groups=?",
-        (category, proposal.strategy, len(proposal.groups)),
-    ).fetchone()
+def _proposed(entry: upcoming.Entry) -> ProposedGroups:
     return ProposedGroups(
-        title=proposal.label or title(proposal.strategy or ""),
-        code=found[0] if found else None,
-        groups=len(proposal.groups),
-        expected=expected,
-        baseline=baseline,
-        structure_gain=expected - baseline,
-        numbers=[list(unpack(group)[0]) for group in proposal.groups],
+        title=entry.title,
+        code=entry.code,
+        groups=entry.groups,
+        expected=entry.expected,
+        baseline=entry.baseline,
+        structure_gain=entry.structure_gain,
+        numbers=[list(group) for group in entry.numbers],
+        seconds=list(entry.seconds) if entry.seconds is not None else None,
+        strategies=[
+            ProposedStrategy(code=item.code, title=item.title, reason=item.reason)
+            for item in entry.strategies
+        ],
     )
 
 
@@ -319,28 +319,28 @@ def create_app(
         )
 
     @app.get("/api/next")
-    def next_period(category: str) -> NextPage:
+    def next_period(category: str, groups: Annotated[int | None, Query()] = None) -> NextPage:
         if category not in CATEGORIES:
             raise HTTPException(404, "沒有這個類別")
-        try:
-            found = source(category)
-        except upcoming.ForecastError as error:
-            raise HTTPException(409, str(error)) from error
-        if not found:
-            return NextPage(category=category, source=None)
         with reading() as store:
-            proposals = [
-                _proposed(store, category, found.period, proposal) for proposal in found.proposals
-            ]
+            try:
+                found = upcoming.plan(store, category, groups, source)
+            except LookupError as error:
+                raise HTTPException(404, str(error)) from error
         return NextPage(
-            category=category,
-            source=found.source,
+            category=found.category,
+            source="資料庫" if found.fixed_at else None,
             period=found.period,
-            scheduled_at=found.scheduled_at,
-            produced_at=found.produced_at,
+            closes_at=found.closes_at,
+            fixed_at=found.fixed_at,
             seen_until=found.seen_until,
-            expired=found.scheduled_at <= datetime.now(UTC),
-            proposals=proposals,
+            expired=found.expired,
+            groups=found.groups,
+            sizes=[GroupCount(groups=s.groups, strategies=s.strategies) for s in found.sizes],
+            skipped=found.skipped,
+            proposals=[_proposed(item) for item in found.entries],
+            legacy=[_proposed(item) for item in found.legacy],
+            legacy_note=found.legacy_note,
         )
 
     @app.get("/api/status")

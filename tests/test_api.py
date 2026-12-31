@@ -235,6 +235,7 @@ def test_every_answer_uses_only_approved_wording(client: TestClient, database: P
     code = code_of(database, "t539_biglotto_late_1bet")
     for path in (
         "/api/options", "/api/ranking?category=T539&groups=1&window=50",
+        "/api/next?category=T539",
         f"/api/strategies/{code}", f"/api/strategies/{code}/periods", "/api/strategies/none",
     ):  # fmt: skip
         assert list(scan_text(path, client.get(path).text)) == []
