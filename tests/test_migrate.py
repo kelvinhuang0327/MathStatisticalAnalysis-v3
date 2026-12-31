@@ -158,13 +158,12 @@ def test_ctrl_c_stops_quickly_and_quietly(tmp_path: Path) -> None:
         "from msa import cli\n"
         "from msa.legacy import convert\n"
         "def slow(key):\n"
+        "    print('ready', flush=True)\n"
         "    time.sleep(60)\n"
         "def migrate(source):\n"
         "    convert._start_worker = print_nothing\n"
         "    convert._prepare_in_worker = slow\n"
-        "    work = convert._prepare_all(source, list(range(20)), {}, 2)\n"
-        "    print('ready', flush=True)\n"
-        "    next(work)\n"
+        "    next(convert._prepare_all(source, list(range(20)), {}, 2))\n"
         "def print_nothing(*_):\n"
         "    import signal\n"
         "    signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
@@ -177,8 +176,9 @@ def test_ctrl_c_stops_quickly_and_quietly(tmp_path: Path) -> None:
         [sys.executable, str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, start_new_session=True,
     ) as process:  # fmt: skip
-        assert process.stdout and process.stdout.readline() == "ready\n"
-        time.sleep(1.5)
+        assert process.stdout
+        for _ in range(2):  # 兩個計算程序都開始工作了才停止；固定等幾秒，電腦忙時會不夠
+            assert process.stdout.readline() == "ready\n"
         started = time.monotonic()
         os.killpg(process.pid, signal.SIGINT)
         time.sleep(0.02)

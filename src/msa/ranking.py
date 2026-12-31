@@ -30,12 +30,13 @@ class Window(StrEnum):
 
 SIZES = {Window.RECENT_750: 750, Window.RECENT_300: 300, Window.RECENT_50: 50}
 FULL_SKIPS = 150
-BEYOND_LUCK_THRESHOLD = 0.05
 """「全期」不含最前面 150 期。多數策略要先累積歷史，從第 1 期算起就沒有策略是完整的。
 
 依舊正式庫的實際分布決定：略過 150 期時，B649 有 119 個策略完整、P638 73 個、T539 93 個；
 再往後略過，也只多出幾個。
 """
+BEYOND_LUCK_THRESHOLD = 0.05
+"""修正後的機率低於這個數字，才標示「超過運氣範圍」。"""
 
 
 class RankingError(Exception):
