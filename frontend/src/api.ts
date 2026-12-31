@@ -77,6 +77,17 @@ export interface PeriodRecord {
   }[]
 }
 
+export interface GroupCount {
+  groups: number
+  strategies: number
+}
+
+export interface ProposedStrategy {
+  code: string
+  title: string
+  reason: string | null
+}
+
 export interface Proposed {
   title: string
   code: string | null
@@ -85,17 +96,24 @@ export interface Proposed {
   baseline: number
   structure_gain: number
   numbers: number[][]
+  seconds?: number[] | null
+  strategies?: ProposedStrategy[]
 }
 
 export interface NextPage {
   category: string
   source: string | null
   period: number | null
-  scheduled_at: string | null
-  produced_at: string | null
+  closes_at: string | null
+  fixed_at: string | null
   seen_until: number | null
   expired: boolean
+  groups: number | null
+  sizes: GroupCount[]
+  skipped: Record<string, number>
   proposals: Proposed[]
+  legacy: Proposed[]
+  legacy_note: string | null
 }
 
 export interface Backfill {
