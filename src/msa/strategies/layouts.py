@@ -76,3 +76,41 @@ def _ways(category: str, groups: tuple[Numbers, ...]) -> int:
     if groups == best_layouts(category).get(len(groups)):
         return _layout_ways(category, len(groups))
     return exact_ways(_RULE[category], [pack(category, group) for group in groups])
+
+
+def preserve_source_numbers(groups: Sequence[Numbers]) -> tuple[Numbers, ...]:
+    """把母策略原本的號碼重新平均分配到相同組數，不增減任何第一區號碼。"""
+    original = tuple(tuple(group) for group in groups)
+    if not original:
+        raise ValueError("a portfolio needs at least one ticket")
+    ticket_size = len(original[0])
+    if not ticket_size or any(
+        len(group) != ticket_size or len(set(group)) != ticket_size for group in original
+    ):
+        raise ValueError("all parent tickets must have the same distinct-number count")
+    frequencies = Counter(number for group in original for number in group)
+    first_seen = tuple(dict.fromkeys(number for group in original for number in group))
+    priority = {number: index for index, number in enumerate(first_seen)}
+    ordered = sorted(first_seen, key=lambda n: (-frequencies[n], priority[n]))
+    rows: list[list[int]] = [[] for _ in original]
+    for index, number in enumerate(ordered):
+        rows[index % len(rows)].append(number)
+    usage = Counter(number for row in rows for number in row)
+    for row in rows:
+        while len(row) < ticket_size:
+            choices = (number for number in ordered if number not in row)
+            chosen = min(choices, key=lambda n: (usage[n], priority[n]))
+            row.append(chosen)
+            usage[chosen] += 1
+    return tuple(tuple(sorted(row)) for row in rows)
+
+
+def preserved_layout(category: str, groups: Sequence[Numbers]) -> tuple[Numbers, ...]:
+    """保留母策略原有的號碼重新分組；P638 的第二區維持原樣。"""
+    shape = SHAPES[category]
+    if not shape.second_pool:
+        return preserve_source_numbers(groups)
+    first = preserve_source_numbers([group[: shape.size] for group in groups])
+    return tuple(
+        numbers + group[shape.size :] for numbers, group in zip(first, groups, strict=True)
+    )

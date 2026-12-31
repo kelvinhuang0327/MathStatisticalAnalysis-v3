@@ -93,7 +93,7 @@ MSA_VERIFY=2 uv run --frozen pytest tests/test_strategies_real.py
 策略只做一件事：輸入目標期以前的期次，輸出目標期的組合。
 
 - 用法是 `find(類別, 名稱).pick(更早的期次, 目標期)`，寫在 `src/msa/strategies/__init__.py`。
-- 名稱與執行方式登記在 `catalog.py`。結構版（`_layout`）與期序修正版（`__source_order_v1`）由名稱結尾決定，不用另外登記。
+- 名稱與執行方式登記在 `catalog.py`。結構版（`_layout`）與期序修正版（`__source_order_v1`）由名稱結尾決定，不用另外登記。例外：只重排母策略原有號碼、不改用 `tables/layouts.json` 的結構版（P638 的第二區不變），另外列在 `catalog.py` 的 `PRESERVE_NUMBERS`。
 - 已知最好的排法在 `tables/layouts.json`，三個類別都在同一個檔案。換了排法，結構版的結果就會改變。
 - 演算法是從舊系統原樣搬來的，奇怪的地方也照留。要改就登記成新的策略，不改原來的，否則存好的結果會對不上。
 - 程式註解裡的來源檔案（`LotteryNewMeraged/…`，或 donor commit `49a25eff…`）都在 GitHub 的 [number-pattern-research](https://github.com/kelvinhuang0327/number-pattern-research)，用註解寫的 commit 查。這裡只留出處，執行時不讀那個程式庫，也不需要在電腦上保留舊的 `LotteryNew` 資料夾。

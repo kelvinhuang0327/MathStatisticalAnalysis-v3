@@ -25,7 +25,13 @@ from msa.strategies.base import (
     checked,
     source_order,
 )
-from msa.strategies.layouts import best_layouts, fixed_layout, improved, on_best_layout
+from msa.strategies.layouts import (
+    best_layouts,
+    fixed_layout,
+    improved,
+    on_best_layout,
+    preserved_layout,
+)
 
 type History = tuple[Draw, ...]
 
@@ -183,10 +189,11 @@ class Fixed:
 
 @dataclass(frozen=True)
 class Layout:
-    """結構版。keep 表示原本的排法已經一樣好就不更動。"""
+    """結構版。keep 表示原本的排法已經一樣好就不更動；preserve 表示只重排母策略原本的號碼。"""
 
     parent: Method
     keep: bool = False
+    preserve: bool = False
 
     @property
     def groups(self) -> int:
@@ -201,6 +208,8 @@ class Layout:
 
     def arrange(self, category: str, groups: tuple[Numbers, ...]) -> tuple[Numbers, ...]:
         """重新排列母策略的組合。"""
+        if self.preserve:
+            return preserved_layout(category, groups)
         return improved(category, groups) if self.keep else on_best_layout(category, groups)
 
 
