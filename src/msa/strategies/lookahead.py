@@ -8,9 +8,9 @@
 from msa.naming import title
 from msa.strategies import LAYOUT, SOURCE_ORDER
 
-_ELITE = "六種期數設定是根據較晚的回測成績挑出。查核細節：沒有記錄具體依據期號"
+_ELITE = "根據較晚的回測成績選出六種期數設定。查核細節：沒有記錄具體依據期號"
 _SAME_AS_ELITE = f"沿用 elite7 的設定。{_ELITE}"
-_REVIEW = "這些設定在較晚檢討後才加入。查核期號：參考 115000012 期；挑選期終點 115000011"
+_REVIEW = "設定是在較晚檢討後才加入。查核期號：參考 115000012 期；挑選期終點 115000011"
 
 FUTURE: dict[str, dict[str, str]] = {
     "B649": {
@@ -30,7 +30,7 @@ FUTURE: dict[str, dict[str, str]] = {
     "P638": {
         "power_biglotto_elite_7bet": f"沿用 B649 同一個方法的設定，{_ELITE}",
         "power_biglotto_p0_echo_2bet": (
-            "沿用 B649 同一個方法的設定；這項設定在挑選期終點之後才加上。"
+            "沿用 B649 同一個方法的設定；設定在挑選期終點之後才加入。"
             "查核日期和期號：2026-02-11 參考 115000012 期；挑選期終點 114000065"
         ),
     },
@@ -70,13 +70,11 @@ def no_rank_reason(category: str, name: str) -> str | None:
     """不能有名次的原因；空的代表可以排名。"""
     name = name.removesuffix(LAYOUT).removesuffix(SOURCE_ORDER)
     if why := LATE_SELECTION[category].get(name):
-        return (
-            "名單定案太晚：這份名單太晚才定案，也沒有紀錄能證明當時只用挑選期終點以前的資料選出。"
-            f"查核細節：{why}"
-        )
+        return f"策略名單太晚定案，沒有當時的選取依據。查核細節：{why}"
     if why := FUTURE[category].get(name):
-        return f"設定用到之後才有的資料：{why}"
+        return f"參數用到未來資料：{why}"
     for used in USES[category].get(name, ()):
         if reason := no_rank_reason(category, used):
-            return f"設定用到之後才有的資料：這個策略用了「{title(used)}」的結果。{reason}"
+            detail = reason.removeprefix("參數用到未來資料：")
+            return f"參數用到未來資料：這個策略用了「{title(used)}」的結果。{detail}"
     return None

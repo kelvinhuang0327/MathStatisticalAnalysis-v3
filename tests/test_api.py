@@ -211,7 +211,7 @@ def test_strategies_without_a_rank_say_why_everywhere(tmp_path: Path) -> None:
     page = client.get(f"/api/strategies/{code_of(path, name)}").json()
     for row in [*barred, *(w["result"] for w in page["windows"]), page["related"][0]["result"]]:
         assert (row["rank"], row["rate"]) == (None, 1)
-        assert row["reason"].startswith("設定用到之後才有的資料：")
+        assert row["reason"].startswith("參數用到未來資料：")
         assert list(scan_text("", row["reason"])) == []
 
 

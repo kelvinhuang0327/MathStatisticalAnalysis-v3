@@ -690,11 +690,11 @@ def test_no_rank_reasons_separate_late_settings_from_late_strategy_lists() -> No
     future = no_rank_reason("B649", "legacy_composite__quick_predict_5bet_ts3_markov_freqort")
     late = no_rank_reason("B649", "b649_11_stream_equal_weight_number_consensus_v1")
 
-    assert future is not None and future.startswith("設定用到之後才有的資料：")
+    assert future is not None and future.startswith("參數用到未來資料：")
     assert "查核期號：" in future
     assert "101000079 到 115000018" in future
     assert "115000011" in future
-    assert late is not None and late.startswith("名單定案太晚：")
+    assert late is not None and late.startswith("策略名單太晚定案，沒有當時的選取依據。")
     assert "查核細節：" in late
     assert "115000011" in late
     assert "2026-09-10" in late

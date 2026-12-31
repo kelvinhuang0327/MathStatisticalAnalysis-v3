@@ -216,6 +216,37 @@ const close = () => set({ strategy: null })
 
       <details v-if="unranked.length" :open="!ranked.length">
         <summary>{{ unranked.length }} 個策略沒有名次</summary>
+        <div class="mobile-metrics unranked-metrics" aria-label="沒有名次策略重點">
+          <article v-for="row in unranked" :key="row.code" class="metric-card">
+            <div class="metric-heading">
+              <div class="metric-name">
+                <button type="button" class="link" @click="open(row.code)">{{ row.title }}</button>
+                <span class="soft code">{{ row.code }}</span>
+              </div>
+              <span class="soft">沒有名次</span>
+            </div>
+            <dl class="metric-grid">
+              <div>
+                <dt>實際達標率</dt>
+                <dd>{{ percent(row.rate) }}</dd>
+              </div>
+              <div>
+                <dt>期望達標率</dt>
+                <dd>{{ percent(row.expected) }}</dd>
+              </div>
+              <div>
+                <dt>結構增益</dt>
+                <dd><GainValue :value="row.structure_gain" /></dd>
+              </div>
+              <div>
+                <dt>預測增益</dt>
+                <dd><GainValue :value="row.prediction_gain" /></dd>
+              </div>
+            </dl>
+            <p class="reason">原因：{{ row.reason }}</p>
+          </article>
+        </div>
+        <p class="table-help">完整欄位在下表；左右滑動可查看差值與原因。</p>
         <div class="scroll-x">
           <table>
             <thead>
