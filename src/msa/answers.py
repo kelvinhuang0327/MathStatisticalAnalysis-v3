@@ -64,6 +64,7 @@ class Measured(BaseModel):
     prediction_gain: float | None
     same_as: str | None
     luck_chance: float | None
+    distinct_groups: float | None
 
 
 class RankingPage(BaseModel):

@@ -309,9 +309,16 @@ def module(category: str, name: str) -> str:
     return where.partition(":")[0]
 
 
+# 舊系統的固定答案裡沒有這些排法，另外測試。
+NEW_FIXED_LAYOUTS = {
+    f"research_biglotto_fixed_best_known_layout_k{count}_r5"
+    for count in (41, 42, 44, *range(55, 71))
+}
 MODULES: dict[tuple[str, str], list[str]] = defaultdict(list)
 for _category, _entries in ENTRIES.items():
     for _name in _entries:
+        if _category == "B649" and _name in NEW_FIXED_LAYOUTS:
+            continue
         MODULES[_category, module(_category, _name)].append(_name)
 
 
@@ -854,3 +861,70 @@ def test_module_layout_matches_the_categories() -> None:
     allowed["T539"] = {"t539", "shared", "fixed"}
     for category, path in MODULES:
         assert path.partition(".")[0] in allowed[category]
+
+
+def test_new_fixed_layouts_are_frozen_and_distinct() -> None:
+    counts = (41, 42, 44, *range(55, 71))
+    layouts = []
+    for count in counts:
+        name = f"research_biglotto_fixed_best_known_layout_k{count}_r5"
+        assert name in ADDED["B649"]
+        assert ENTRIES["B649"][name] == Fixed(count, f"{count}-r5")
+        layout = fixed_layout("B649", f"{count}-r5")
+        assert len({pack("B649", group) for group in layout}) == count
+        layouts.append(layout)
+    assert len(set(layouts)) == len(counts)
+    # 之後就算找到更好的排法，已登記的這一份也不能變。
+    assert sha256(repr(layouts).encode()).hexdigest() == (
+        "f21366fc2726349ceef0c0560d1f403553345bfb196a48df1d88865624ab89b9"
+    )
+
+
+@pytest.mark.parametrize(
+    ("count", "expected"),
+    [(41, 493794833), (42, 500069479), (44, 510549774), (65, 580125497)],
+)
+def test_new_layout_exact_coverage(count: int, expected: int) -> None:
+    groups = fixed_layout("B649", f"{count}-r5")
+    assert exact_ways("B649-2", [pack("B649", group) for group in groups]) == expected
+
+
+UNEVEN = (
+    "legacy_biglotto__predict_biglotto_7bets__778d3a46678e__source_order_v1",
+    "legacy_biglotto__research_true_orthogonal__d8652a872a49",
+)
+"""每期組數不固定的策略：常常缺期，任何期間都不會有名次，所以不登記結構版。"""
+
+
+def test_strategies_with_uneven_groups_have_no_layout_version() -> None:
+    assert not {name + LAYOUT for name in UNEVEN} & set(ADDED["B649"])
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_layout_version_has_the_same_number_of_groups_as_its_mother(
+    count: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """母策略這一期少一組，結構版也少一組，不會補滿成完整的一期。"""
+    name = "legacy_biglotto__verify_gemini_3bet_claim__05734b9e2afe__source_order_v1"
+    mother, layout = find("B649", name), find("B649", name + LAYOUT)
+    groups = tuple(tuple(range(6 * i + 1, 6 * i + 7)) for i in range(count))
+    monkeypatch.setattr(SourceOrder, "pick", lambda *_: groups)
+    rows = draws("B649", 60)
+    last = Target(rows[-1].draw, rows[-1].date)
+    assert len(mother.pick(rows[:-1], last)) == len(layout.pick(rows[:-1], last)) == count
+
+
+def test_layout_version_is_missing_whenever_its_mother_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """候選號碼不夠、母策略不出組合時，結構版也不出組合。"""
+    name = "legacy_biglotto__verify_gemini_3bet_claim__05734b9e2afe__source_order_v1"
+    assert name + LAYOUT in ADDED["B649"]
+    monkeypatch.setattr(
+        "msa.strategies.b649.source_wave27._weighted_pool", lambda *_: list(range(1, 14))
+    )
+    rows = draws("B649", 60)
+    last = Target(rows[-1].draw, rows[-1].date)
+    for strategy in (find("B649", name), find("B649", name + LAYOUT)):
+        with pytest.raises(NoGroups, match="BELOW_REQUIRED_SLICE"):
+            strategy.pick(rows[:-1], last)

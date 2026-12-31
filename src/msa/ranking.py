@@ -58,6 +58,7 @@ class Row(NamedTuple):
     prediction_gain: Fraction | None = None  # 達標率 − 精確期望
     same_as: str | None = None  # 每一期的組合都和這個策略相同
     luck_chance: float | None = None  # 修正後的運氣機率：1 − (1 − p)^m
+    distinct_groups: Fraction | None = None  # 有組合資料的期次中，每期不同組合數的平均
 
 
 class Ranking(NamedTuple):
@@ -153,6 +154,11 @@ def measure(store: Store, code: str, window: Window) -> Row:
     return _summarize(store, category, code, name, version, numbers, baseline)[0]
 
 
+def _distinct_group_count(played: bytes) -> int:
+    """每組存成完整 8 位元組；P638 的第二區也在這個值裡。"""
+    return len({played[offset : offset + 8] for offset in range(0, len(played), 8)})
+
+
 def _summarize(
     store: Store, category: str, code: str, name: str, version: int,
     periods: Sequence[int], baseline: Fraction,
@@ -160,22 +166,49 @@ def _summarize(
     """一個策略在這份期號清單上的成績；可以排名時一併回傳全部組合的指紋與各期 ways。"""
     barred = no_rank_reason(category, name)
     found = store.db.execute(
-        "SELECT r.state,r.groups,c.success,c.ways FROM result r "
+        "SELECT r.period,r.state,r.groups,c.success,c.ways FROM result r "
         "LEFT JOIN score c ON c.version=r.version AND c.period=r.period "
         "WHERE r.version=? AND r.period BETWEEN ? AND ? ORDER BY r.period",
         (version, periods[0], periods[-1]),
     ).fetchall()
-    scored = [(played, success, ways) for _, played, success, ways in found if success is not None]
+    scored = [
+        (played, success, ways) for _, _, played, success, ways in found if success is not None
+    ]
     total = len(periods)
+    chosen = set(periods)
+    groups_by_period = {
+        period: played for period, _, played, _, _ in found if period in chosen and played
+    }
+    recorded_groups = [groups_by_period[period] for period in periods if period in groups_by_period]
+    distinct_groups = (
+        Fraction(
+            sum(_distinct_group_count(played) for played in recorded_groups),
+            len(recorded_groups),
+        )
+        if recorded_groups
+        else None
+    )
     if len(scored) < total:
         waiting = Counter(
             "尚未計分" if state == State.COMPLETE else state
-            for state, _, success, _ in found if success is None
+            for _, state, _, success, _ in found if success is None
         )  # fmt: skip
         waiting["沒有結果"] = total - len(found)
         details = "、".join(f"{state} {count} 期" for state, count in waiting.items() if count)
         reason = f"期數不足 {len(scored)} / {total}（{details}）"
-        return Row(code, name, None, barred or reason, len(scored), total - len(scored)), None, None
+        return (
+            Row(
+                code,
+                name,
+                None,
+                barred or reason,
+                len(scored),
+                total - len(scored),
+                distinct_groups=distinct_groups,
+            ),
+            None,
+            None,
+        )
 
     successes = sum(success for _, success, _ in scored)
     rate = Fraction(successes, total)
@@ -184,6 +217,7 @@ def _summarize(
         code, name, None, barred, total, 0, successes, rate,
         difference=rate - baseline, expected=expected,
         structure_gain=expected - baseline, prediction_gain=rate - expected,
+        distinct_groups=distinct_groups,
     )  # fmt: skip
     if barred:
         return row, None, None

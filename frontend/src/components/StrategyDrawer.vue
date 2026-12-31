@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 import { useRequest, type StrategyPage } from '../api'
+import DistinctGroups from './DistinctGroups.vue'
 import { percent, probability } from '../format'
 import GainExplanation from './GainExplanation.vue'
 import GainValue from './GainValue.vue'
@@ -20,6 +21,12 @@ const unranked = computed(() => {
   const results = data.value?.windows.map((item) => item.result) ?? []
   return [...new Set(results.filter((r) => r.rank === null && r.rate !== null).map((r) => r.reason))]
 })
+const hasRepeatedGroups = computed(() =>
+  data.value?.windows.some(
+    (item) =>
+      item.result.distinct_groups !== null && item.result.distinct_groups < data.value!.groups * 0.95,
+  ) ?? false,
+)
 
 onMounted(() => dialog.value?.showModal())
 
@@ -54,6 +61,9 @@ function outside(event: MouseEvent) {
         <h3>成績</h3>
         <p v-for="reason in unranked" :key="reason ?? ''" class="reason">沒有名次：{{ reason }}</p>
         <GainExplanation />
+        <p v-if="hasRepeatedGroups" class="soft">
+          組數相同，但重複的組合不會增加達標機會。
+        </p>
         <div class="mobile-metrics" aria-label="各期間成績重點">
           <article v-for="item in data.windows" :key="item.window" class="metric-card">
             <div class="metric-heading">
@@ -62,6 +72,7 @@ function outside(event: MouseEvent) {
                 {{ item.result.rank === null ? '沒有名次' : `${item.result.rank} / ${item.ranked} 名` }}
               </span>
             </div>
+            <DistinctGroups :average="item.result.distinct_groups" :nominal="data.groups" />
             <p v-if="item.result.rate === null" class="reason">{{ item.result.reason }}</p>
             <dl v-else class="metric-grid">
               <div>
@@ -115,7 +126,10 @@ function outside(event: MouseEvent) {
             </thead>
             <tbody>
               <tr v-for="item in data.windows" :key="item.window">
-                <th scope="row">{{ item.label }}</th>
+                <th scope="row">
+                  {{ item.label }}
+                  <DistinctGroups :average="item.result.distinct_groups" :nominal="data.groups" />
+                </th>
                 <td v-if="item.result.rate === null" colspan="8" class="reason">
                   {{ item.result.reason }}
                 </td>
