@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from msa.naming import about, method, title
@@ -77,3 +79,10 @@ def test_best_layout_names_keep_the_mothers_chinese_name_and_explain_the_layout(
             assert "第二區也一併重排" in description
         key = (category, find(category, name).groups, shown)
         assert seen.setdefault(key, name) == name
+
+
+def test_readme_explains_the_best_layout_suffix() -> None:
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    text = readme.read_text(encoding="utf-8")
+    assert "`__best_layout_v1`" in text
+    assert "P638 也會重排第二區" in text
