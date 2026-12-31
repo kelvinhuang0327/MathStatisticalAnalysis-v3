@@ -146,8 +146,18 @@ NO_RANK = {
         "research_k5_switch_r9_orthogonal_quick_251_layout",
         "legacy_biglotto__backtest_biglotto_7bet_optimized__2881417de6f8",
         "legacy_biglotto__verify_elite7_claim__937afa8d6133",
+        "legacy_biglotto__backtest_p0p1_upgrade__15e895017d2f",
+        "biglotto_p0_2bet_bet1",
+        "biglotto_p0_2bet_bet1_layout",
+        "biglotto_p0_2bet_bet2",
+        "biglotto_p0_2bet_bet2_layout",
     ),
-    "P638": ("power_biglotto_elite_7bet", "power_biglotto_elite_7bet_layout"),
+    "P638": (
+        "power_biglotto_elite_7bet",
+        "power_biglotto_elite_7bet_layout",
+        "power_biglotto_p0_echo_2bet",
+        "power_biglotto_p0_echo_2bet_layout",
+    ),
     "T539": ("t539_biglotto_elite_7bet", "t539_biglotto_elite_7bet_layout"),
 }
 """逐一寫出來，不從名單推算，才看得出名單少了誰。"""
