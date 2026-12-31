@@ -16,6 +16,7 @@ import uvicorn
 from msa import CATEGORIES, places
 from msa.api import create_app
 from msa.backfill import BackfillError, Progress, ahead, backfill
+from msa.backup import BackupError, backup, format_backup, format_restore, restore
 from msa.frontend import FrontendError, ensure_built
 from msa.intake import Intake, IntakeError
 from msa.legacy import forecasts
@@ -104,7 +105,39 @@ def update() -> int:
     for conflict in found.conflicts:
         text = f"{conflict.category} 第 {conflict.period} 期有不同的內容，請到系統狀態頁選擇"
         print(text, file=sys.stderr)
-    return fill() or int(bool(found.problems or found.gaps or found.conflicts))
+    filled = fill()
+    if filled == 130:
+        return 130
+    backed = make_backup()
+    return filled or backed or int(bool(found.problems or found.gaps or found.conflicts))
+
+
+def make_backup() -> int:
+    signal.signal(signal.SIGINT, _stop_once)
+    try:
+        result = backup()
+    except (PlaceError, BackupError, StoreError) as error:
+        print(f"備份失敗：{error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("備份已停止。前一份備份不受影響。", file=sys.stderr)
+        return 130
+    print(format_backup(result))
+    return 0
+
+
+def restore_database() -> int:
+    signal.signal(signal.SIGINT, _stop_once)
+    try:
+        result = restore()
+    except (PlaceError, BackupError, StoreError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("還原已停止。", file=sys.stderr)
+        return 130
+    print(format_restore(result))
+    return 0
 
 
 def fill() -> int:
@@ -168,10 +201,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_parser.add_argument(
         "--backfill", action="store_true", help="只補算缺少的期數，不啟動畫面；可以隨時中斷"
     )
-    run_parser.add_argument("--update", action="store_true", help="取得新的期次並補算，不啟動畫面")
+    run_parser.add_argument(
+        "--update", action="store_true", help="取得新的期次、補算並備份，不啟動畫面"
+    )
+    run_parser.add_argument(
+        "--restore", action="store_true", help="從最新的備份還原正式資料庫；已有正式資料庫時拒絕"
+    )
     args = parser.parse_args(argv)
     if args.convert:
         return convert(args.convert)
+    if args.restore:
+        return restore_database()
     if args.update:
         return update()
     if args.backfill:

@@ -7,10 +7,11 @@ import numpy
 import pytest
 from fastapi.testclient import TestClient
 
-from msa import frontend
+from msa import frontend, places
 from msa.api import create_app
 from msa.cli import HOST, main
 from msa.places import ROOT
+from msa.store import Store
 
 
 @pytest.fixture
@@ -65,3 +66,21 @@ def test_missing_npm_is_explained(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(frontend.shutil, "which", lambda _: None)
     with pytest.raises(frontend.FrontendError, match="npm"):
         frontend.ensure_built(tmp_path)
+
+
+def test_restore_has_no_force_option_and_refuses_existing_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exited:
+        main(["run", "--restore", "--force"])
+    assert exited.value.code != 0
+    for name, value in {
+        "ROOT": tmp_path,
+        "MAIN": tmp_path,
+        "DATABASE": tmp_path / "data" / "msa.db",
+    }.items():
+        monkeypatch.setattr(places, name, value)
+    places.DATABASE.parent.mkdir(parents=True)
+    Store(places.DATABASE, create=True).close()
+    assert main(["run", "--restore"]) == 1
+    assert "不會覆蓋" in capsys.readouterr().err
