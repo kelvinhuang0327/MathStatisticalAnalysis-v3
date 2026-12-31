@@ -219,9 +219,15 @@ class _Tee:
 
 def _update_with_notification() -> int:
     output: list[str] = []
-    with redirect_stdout(_Tee(sys.stdout, output)), redirect_stderr(_Tee(sys.stderr, output)):
-        result = update()
-    notify_failure(result, "".join(output))
+    result = 1  # 更新途中丟出錯誤也算失敗，一樣要通知
+    try:
+        with redirect_stdout(_Tee(sys.stdout, output)), redirect_stderr(_Tee(sys.stderr, output)):
+            result = update()
+    except OSError as error:
+        output.append(places.explain_os_error(error, "完成這個動作") or "")
+        raise
+    finally:
+        notify_failure(result, "".join(output))
     return result
 
 
