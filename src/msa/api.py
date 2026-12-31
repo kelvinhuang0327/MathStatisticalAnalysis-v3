@@ -274,6 +274,7 @@ def create_app(
             baseline=float(found.baseline),
             margin=found.margin,
             fingerprint=found.fingerprint,
+            beyond_luck=found.beyond_luck,
             rows=[_measured(row) for row in found.rows],
         )
 

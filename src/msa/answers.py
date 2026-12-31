@@ -63,6 +63,7 @@ class Measured(BaseModel):
     structure_gain: float | None
     prediction_gain: float | None
     same_as: str | None
+    luck_chance: float | None
 
 
 class RankingPage(BaseModel):
@@ -75,6 +76,7 @@ class RankingPage(BaseModel):
     baseline: float
     margin: float
     fingerprint: str
+    beyond_luck: int
     rows: list[Measured]
 
 
