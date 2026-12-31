@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 import { useRequest, type StrategyPage } from '../api'
 import { percent } from '../format'
@@ -13,6 +13,12 @@ const emit = defineEmits<{ close: []; open: [code: string] }>()
 
 const dialog = ref<HTMLDialogElement | null>(null)
 const { data, problem, load } = useRequest<StrategyPage>(() => `/api/strategies/${props.code}`)
+
+/** 有成績卻沒有名次的原因。各期間的原因通常相同，只列一次。 */
+const unranked = computed(() => {
+  const results = data.value?.windows.map((item) => item.result) ?? []
+  return [...new Set(results.filter((r) => r.rank === null && r.rate !== null).map((r) => r.reason))]
+})
 
 onMounted(() => dialog.value?.showModal())
 
@@ -44,6 +50,7 @@ function outside(event: MouseEvent) {
         <p class="soft">{{ data.code }} · {{ data.category }} · {{ data.groups }} 組</p>
 
         <h3>成績</h3>
+        <p v-for="reason in unranked" :key="reason ?? ''" class="reason">沒有名次：{{ reason }}</p>
         <div class="scroll-x">
           <table>
             <thead>
@@ -107,6 +114,7 @@ function outside(event: MouseEvent) {
                     <button type="button" class="link" @click="emit('open', item.result.code)">
                       {{ item.result.title }}
                     </button>
+                    <span v-if="item.result.reason" class="soft code">{{ item.result.reason }}</span>
                   </td>
                   <td class="number">{{ item.groups }}</td>
                   <td class="number">{{ percent(item.result.rate) }}</td>

@@ -91,6 +91,28 @@ def test_ranking_page_is_the_ranking_function(client: TestClient, database: Path
     assert late["reason"] == "期數不足 290 / 300（暖機 10 期）"
 
 
+def test_strategies_without_a_rank_say_why_everywhere(tmp_path: Path) -> None:
+    """參數用到未來資料：排行、詳情與相關策略都看得到成績與原因。"""
+    path, name = tmp_path / "store", "t539_biglotto_elite_7bet"
+    store = Store(path, create=True)
+    outcome = pack_outcome("T539", [1, 2, 3, 4, 5])
+    store.add_periods("T539", [(period, "2026-01-01", outcome) for period in PERIODS])
+    win = [(State.COMPLETE, (WIN,))] * 320
+    parent = add(store, name, win)
+    add(store, f"{name}_layout", win, parent=parent)
+    add(store, "daily539_apart_1bet", win)
+    store.close()
+    client = TestClient(create_app(tmp_path, path), base_url="http://127.0.0.1")
+    rows = client.get("/api/ranking?category=T539&groups=1&window=50").json()["rows"]
+    barred = [row for row in rows if "elite" in row["title"]]
+    assert len(barred) == 2
+    page = client.get(f"/api/strategies/{code_of(path, name)}").json()
+    for row in [*barred, *(w["result"] for w in page["windows"]), page["related"][0]["result"]]:
+        assert (row["rank"], row["rate"]) == (None, 1)
+        assert row["reason"].startswith("參數用到未來資料：")
+        assert list(scan_text("", row["reason"])) == []
+
+
 def test_margin_is_the_usual_range_of_luck() -> None:
     assert margin(Fraction(1, 2), 100) == pytest.approx(0.098)
     assert margin(Fraction(1455, 10000), 750) == pytest.approx(0.0252, abs=1e-4)
