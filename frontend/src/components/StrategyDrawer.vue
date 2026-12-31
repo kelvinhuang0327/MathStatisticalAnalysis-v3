@@ -62,7 +62,7 @@ function outside(event: MouseEvent) {
         <p v-for="reason in unranked" :key="reason ?? ''" class="reason">沒有名次：{{ reason }}</p>
         <GainExplanation />
         <p v-if="hasRepeatedGroups" class="soft">
-          組數相同，但重複的組合不會增加達標機會。
+          這個策略有重複的組合，重複的不會增加達標機會。
         </p>
         <div class="mobile-metrics" aria-label="各期間成績重點">
           <article v-for="item in data.windows" :key="item.window" class="metric-card">
@@ -155,7 +155,7 @@ function outside(event: MouseEvent) {
 
         <template v-if="data.related.length">
           <h3>相關策略（{{ data.windows[0]?.label }}）</h3>
-          <div class="scroll-x">
+          <div class="scroll-x" role="region" aria-label="相關策略完整欄位" tabindex="0">
             <table>
               <thead>
                 <tr>

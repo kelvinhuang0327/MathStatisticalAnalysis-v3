@@ -19,5 +19,15 @@ const flagged = () => props.average !== null && props.average < props.nominal * 
   color: var(--ink-soft);
   font-size: 12px;
   line-height: 1.4;
+  white-space: normal;
+}
+
+/* 詳情表格的欄位很多，標示換行才不會把最右欄擠出去。 */
+th > .distinct-groups {
+  max-width: 6em;
+}
+
+.metric-card > .distinct-groups {
+  margin-bottom: 8px;
 }
 </style>
