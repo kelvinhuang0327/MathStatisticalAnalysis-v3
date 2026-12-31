@@ -36,7 +36,7 @@ const matches = (record: PeriodRecord, number: number) => record.numbers.include
 </script>
 
 <template>
-  <div v-if="records.length" class="scroll-x">
+  <div v-if="records.length" class="scroll-x" role="region" aria-label="逐期紀錄完整欄位" tabindex="0">
     <table>
       <thead>
         <tr>

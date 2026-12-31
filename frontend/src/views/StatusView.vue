@@ -78,7 +78,7 @@ onUnmounted(() => window.clearTimeout(timer))
     <p v-if="data.nightly?.overdue" class="notice" role="status">超過 26 小時沒有更新。</p>
 
     <h2>資料</h2>
-    <div class="scroll-x">
+    <div class="scroll-x" role="region" aria-label="各類別資料完整欄位" tabindex="0">
       <table>
         <thead>
           <tr>
@@ -143,7 +143,7 @@ onUnmounted(() => window.clearTimeout(timer))
 
     <h2>切換後追蹤</h2>
     <p class="soft">期數還少，策略共用同一批結果，不能用來判斷策略有效。</p>
-    <div class="scroll-x">
+    <div class="scroll-x" role="region" aria-label="切換後追蹤完整欄位" tabindex="0">
       <table>
         <thead>
           <tr>
