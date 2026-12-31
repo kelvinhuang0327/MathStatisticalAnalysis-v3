@@ -25,7 +25,7 @@ from msa.backup import (
     restore,
     verify_equal,
 )
-from msa.cli import main
+from msa.cli import main, make_backup
 from msa.groups import SHAPES, pack, pack_outcome
 from msa.intake import Intake
 from msa.periods import BOUNDARIES
@@ -90,8 +90,72 @@ def _snapshot(path: Path) -> dict[str, list[tuple[object, ...]]]:
         return {table: db.execute(f'SELECT * FROM "{table}"').fetchall() for table in tables}
 
 
+def _fake_rclone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    binary_dir = tmp_path / "fake-bin"
+    binary_dir.mkdir()
+    binary = binary_dir / "rclone"
+    script = f"""#!{sys.executable}
+import os
+import shutil
+import sys
+import time
+
+args = sys.argv[1:]
+mode = os.environ.get("FAKE_RCLONE_MODE", "ok")
+if mode == "timeout":
+    time.sleep(30)
+cmd = args[0]
+args = [
+    item
+    for item in args[1:]
+    if item not in (
+        "--immutable", "--one-way", "--files-only", "--include",
+        "--tpslimit", "--retries", "1", "3",
+    )
+]
+if mode == "copy" and cmd == "copyto":
+    sys.exit(7)
+if cmd == "copyto":
+    src, dst = args[-2:]
+    differs = os.path.exists(dst) and open(src, "rb").read() != open(dst, "rb").read()
+    if os.environ.get("FAKE_RCLONE_IMMUTABLE") == "1" and differs:
+        sys.exit(8)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if not os.path.exists(dst):
+        shutil.copyfile(src, dst)
+elif cmd == "check":
+    src, dst = args[-2:]
+    name = next(item for item in os.listdir(src) if item.startswith("msa-"))
+    source = open(os.path.join(src, name), "rb").read()
+    target = open(os.path.join(dst, name), "rb").read()
+    if mode == "check" or source != target:
+        sys.exit(9)
+elif cmd == "lsf":
+    for name in sorted(os.listdir(args[-1])):
+        print(name)
+elif cmd == "deletefile":
+    os.unlink(args[-1])
+else:
+    sys.exit(10)
+"""
+    binary.write_text(script, encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(binary_dir))
+    monkeypatch.setenv("FAKE_RCLONE_IMMUTABLE", "1")
+    monkeypatch.setenv("MSA_BACKUP_COPY", str(tmp_path / "copy-target"))
+    return binary
+
+
+def _seed_remote_backup(folder: Path, name: str = "msa-20261230-010203.db.gz") -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(b"previous backup")
+    return path
+
+
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.delenv("MSA_BACKUP_COPY", raising=False)
     for name, value in {
         "ROOT": tmp_path,
         "MAIN": tmp_path,
@@ -409,4 +473,154 @@ def test_cli_restore_recovers_full_database(home: Path, capsys: pytest.CaptureFi
     places.DATABASE.unlink()
     assert main(["run", "--restore"]) == 0
     assert "還原完成：" in capsys.readouterr().out
+    assert _snapshot(places.DATABASE) == expected
+
+
+def test_remote_copy_disabled_does_not_require_rclone(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("MSA_BACKUP_COPY", raising=False)
+    monkeypatch.setattr(mod.shutil, "which", lambda _: None)
+    assert backup().path.is_file()
+
+
+def test_remote_copy_missing_rclone_keeps_local_and_remote_backup(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    previous = _seed_remote_backup(tmp_path / "copy-target")
+    monkeypatch.setenv("MSA_BACKUP_COPY", str(previous.parent))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+    assert make_backup() == 1
+    assert "找不到 rclone" in capsys.readouterr().err
+    assert latest_backup() is not None
+    assert previous.read_bytes() == b"previous backup"
+
+
+@pytest.mark.parametrize("mode", ["copy", "check"])
+def test_remote_failures_keep_local_and_older_copy(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    _fake_rclone(tmp_path, monkeypatch)
+    previous = _seed_remote_backup(tmp_path / "copy-target")
+    monkeypatch.setenv("FAKE_RCLONE_MODE", mode)
+    assert make_backup() == 1
+    assert latest_backup() is not None
+    assert previous.read_bytes() == b"previous backup"
+    assert str(previous.parent) not in capsys.readouterr().err
+
+
+def test_remote_timeout_stops_rclone_and_keeps_backups(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_rclone(tmp_path, monkeypatch)
+    previous = _seed_remote_backup(tmp_path / "copy-target")
+    monkeypatch.setenv("FAKE_RCLONE_MODE", "timeout")
+    monkeypatch.setattr(mod, "RCLONE_TIMEOUT", 0.05)
+    assert make_backup() == 1
+    assert latest_backup() is not None
+    assert previous.read_bytes() == b"previous backup"
+
+
+def test_remote_interrupt_stops_rclone_and_keeps_backups(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_rclone(tmp_path, monkeypatch)
+    previous = _seed_remote_backup(tmp_path / "copy-target")
+    real_popen = subprocess.Popen
+    started: list[subprocess.Popen[str]] = []
+
+    class Interrupted:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.child = real_popen(*args, **kwargs)  # type: ignore[arg-type]
+            started.append(self.child)
+
+        @property
+        def pid(self) -> int:
+            return self.child.pid
+
+        @property
+        def returncode(self) -> int | None:
+            return self.child.returncode
+
+        def poll(self) -> int | None:
+            return self.child.poll()
+
+        def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+            raise KeyboardInterrupt
+
+        def wait(self, timeout: float | None = None) -> int:
+            return self.child.wait(timeout=timeout)
+
+    monkeypatch.setattr(mod.subprocess, "Popen", Interrupted)
+    assert make_backup() == 1
+    assert started and started[0].poll() is not None
+    assert latest_backup() is not None
+    assert previous.read_bytes() == b"previous backup"
+
+
+def test_remote_same_name_different_contents_fails_without_replacing(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_rclone(tmp_path, monkeypatch)
+    remote = tmp_path / "copy-target"
+    remote.mkdir()
+    monkeypatch.delenv("MSA_BACKUP_COPY")
+    created = backup(now=lambda: datetime(2026, 12, 31, 14, 5, 12, tzinfo=UTC))
+    name = created.path.name
+    conflict = remote / name
+    conflict.write_bytes(b"different content")
+    monkeypatch.setenv("MSA_BACKUP_COPY", str(remote))
+    assert make_backup() == 1
+    local = latest_backup()
+    assert local is not None and local.name == name
+    assert conflict.read_bytes() == b"different content"
+
+
+def test_remote_same_file_skips_and_is_checked(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_rclone(tmp_path, monkeypatch)
+    first = backup(now=lambda: datetime(2026, 12, 31, 14, 5, 12, tzinfo=UTC))
+    second = backup(now=lambda: datetime(2026, 12, 31, 14, 6, 12, tzinfo=UTC))
+    assert second.skipped and second.path == first.path
+    assert (tmp_path / "copy-target" / first.path.name).read_bytes() == first.path.read_bytes()
+
+
+def test_remote_retains_three_matching_backups_and_preserves_other_files(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_rclone(tmp_path, monkeypatch)
+    remote = tmp_path / "copy-target"
+    remote.mkdir()
+    old_names = [
+        "msa-20261229-010203.db.gz",
+        "msa-20261230-010203.db.gz",
+        "msa-20261231-010203.db.gz",
+    ]
+    old = [remote / name for name in old_names]
+    for path in old:
+        path.write_bytes(b"old")
+    unrelated = remote / "keep-me.txt"
+    unrelated.write_text("untouched", encoding="utf-8")
+    backup(now=lambda: datetime(2026, 12, 31, 14, 5, 12, tzinfo=UTC))
+    assert not old[0].exists()
+    assert all(path.exists() for path in old[1:])
+    assert unrelated.read_text(encoding="utf-8") == "untouched"
+    assert len(list(remote.glob("msa-????????-??????.db.gz"))) == 3
+
+
+def test_restore_downloads_latest_remote_backup_and_matches_all_tables(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_rclone(tmp_path, monkeypatch)
+    created = backup(now=lambda: datetime(2026, 12, 31, 14, 5, 12, tzinfo=UTC))
+    expected = _snapshot(places.DATABASE)
+    places.DATABASE.unlink()
+    created.path.unlink()
+    restored = restore()
+    assert restored.source.name == created.path.name
     assert _snapshot(places.DATABASE) == expected
