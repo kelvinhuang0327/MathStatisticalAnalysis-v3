@@ -87,8 +87,17 @@ def test_ranking_page_is_the_ranking_function(client: TestClient, database: Path
     assert [(row["code"], row["rank"], row["successes"]) for row in body["rows"]] == [
         (row.code, row.rank, row.successes) for row in expected.rows
     ]
+    assert body["beyond_luck"] == expected.beyond_luck
+    assert [row["luck_chance"] for row in body["rows"]] == [
+        row.luck_chance for row in expected.rows
+    ]
     late = body["rows"][-1]
-    assert (late["title"], late["rank"], late["rate"]) == ("late", None, None)
+    assert (late["title"], late["rank"], late["rate"], late["luck_chance"]) == (
+        "late",
+        None,
+        None,
+        None,
+    )
     assert late["reason"] == "期數不足 290 / 300（暖機 10 期）"
 
 
@@ -187,8 +196,15 @@ def test_strategy_page(client: TestClient, database: Path) -> None:
         ("不同組數", "apart"),
     ]
     other = body["related"][1]["result"]
-    assert (other["rank"], other["rate"]) == (None, 1.0)
+    assert (other["rank"], other["rate"], other["luck_chance"]) == (None, 1.0, None)
     assert other["difference"] == pytest.approx(1 - float(random_chance("T539-1", 2)))
+    for item in body["windows"]:
+        table = client.get(
+            "/api/ranking",
+            params={"category": "T539", "groups": 1, "window": item["window"]},
+        ).json()
+        matched = next(row for row in table["rows"] if row["code"] == code)
+        assert item["result"]["luck_chance"] == matched["luck_chance"]
     notes = {item["phase"]: item["note"] for item in body["segments"]}
     assert notes == {
         "挑選期": "完成 320 期",

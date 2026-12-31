@@ -11,6 +11,7 @@ import { useQuery } from '../page'
 
 const TOP = 10
 const START = { groups: 5, window: '750' }
+const BEYOND_LUCK_THRESHOLD = 0.05
 
 const { values: query, set } = useQuery()
 const options = useRequest<Options>(() => '/api/options')
@@ -51,6 +52,9 @@ const unranked = computed(() => ranking.data.value?.rows.filter((row) => row.ran
 const distinct = computed(() => ranked.value.filter((row) => row.same_as === null))
 const visible = computed(() => (everything.value ? ranked.value : distinct.value.slice(0, TOP)))
 const twins = (code: string) => ranked.value.filter((row) => row.same_as === code).length
+const beyondLuck = (value: number | null) => value !== null && value < BEYOND_LUCK_THRESHOLD
+const chance = (value: number | null) =>
+  value === null ? '—' : value < 0.0001 ? '<0.01%' : percent(value)
 
 const open = (code: string) => set({ strategy: code }, true)
 const close = () => set({ strategy: null })
@@ -107,6 +111,14 @@ const close = () => set({ strategy: null })
       </p>
 
       <template v-if="ranked.length">
+        <p class="luck-summary">
+          <template v-if="ranking.data.value.beyond_luck === 0">
+            這張排行沒有策略超過運氣範圍，名次先後可能只是碰巧。
+          </template>
+          <template v-else>
+            這張排行有 <strong>{{ ranking.data.value.beyond_luck }}</strong> 個策略超過運氣範圍。
+          </template>
+        </p>
         <div class="scroll-x">
           <table class="ranking">
             <thead>
@@ -119,6 +131,7 @@ const close = () => set({ strategy: null })
                 <template v-if="gains">
                   <th scope="col" class="number">結構增益</th>
                   <th scope="col" class="number">預測增益</th>
+                  <th scope="col" class="number">運氣也能達到的機率</th>
                 </template>
               </tr>
             </thead>
@@ -128,6 +141,7 @@ const close = () => set({ strategy: null })
                 <td>
                   <button type="button" class="link" @click="open(row.code)">{{ row.title }}</button>
                   <span class="soft code">{{ row.code }}</span>
+                  <span v-if="beyondLuck(row.luck_chance)" class="beyond-luck">超過運氣範圍</span>
                   <span v-if="row.same_as" class="soft code">組合與 {{ row.same_as }} 相同</span>
                   <span v-else-if="twins(row.code) && !everything" class="soft code"
                     >另有 {{ twins(row.code) }} 個策略的組合相同</span
@@ -139,6 +153,7 @@ const close = () => set({ strategy: null })
                 <template v-if="gains">
                   <td class="number"><GainValue :value="row.structure_gain" /></td>
                   <td class="number"><GainValue :value="row.prediction_gain" /></td>
+                  <td class="number">{{ chance(row.luck_chance) }}</td>
                 </template>
               </tr>
             </tbody>
@@ -156,6 +171,9 @@ const close = () => set({ strategy: null })
           <button type="button" class="quiet" :aria-pressed="gains" @click="gains = !gains">
             {{ gains ? '隱藏增益' : '顯示結構與預測增益' }}
           </button>
+        </p>
+        <p class="soft luck-note">
+          就算全部策略都沒有預測能力，平均每 20 張排行也會有 1 張出現這個標示。
         </p>
       </template>
 
@@ -194,3 +212,26 @@ const close = () => set({ strategy: null })
     @open="(code) => set({ strategy: code })"
   />
 </template>
+
+<style scoped>
+.luck-summary {
+  margin: 0 0 12px;
+}
+
+.luck-note {
+  margin: 0 0 12px;
+}
+
+.beyond-luck {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 1px solid var(--above);
+  border-radius: 999px;
+  color: var(--above);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+</style>

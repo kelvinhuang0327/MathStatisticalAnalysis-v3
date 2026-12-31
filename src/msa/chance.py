@@ -12,6 +12,7 @@
 - P638：第二區開出 z 時，選了 z 的組一個號碼都不能中，其他組最多 2 個。
 """
 
+import heapq
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Sequence
 from fractions import Fraction
@@ -225,3 +226,92 @@ def random_chance(rule: str, groups: int) -> Fraction:
     if groups < 1:
         raise ValueError("至少要有一組")
     return 1 - (1 - Fraction(_single_ways(rule), OUTCOMES[RULES[rule].category])) ** groups
+
+
+def _binomial_pmf(count: int, prob: float) -> npt.NDArray[np.float64]:
+    """二項分布的精確機率質量。從眾數往兩側用對數比值展開，不會溢位。"""
+    mode = min(count, int((count + 1) * prob))
+    odds = prob / (1.0 - prob)
+    log_r = np.zeros(count + 1, dtype=np.float64)
+    if mode < count:
+        k = np.arange(mode, count, dtype=np.float64)
+        log_r[mode + 1 :] = np.cumsum(np.log((count - k) / (k + 1.0) * odds))
+    if mode > 0:
+        k = np.arange(mode, 0, -1, dtype=np.float64)
+        log_r[mode - 1 :: -1] = np.cumsum(np.log(k / (count - k + 1.0) / odds))
+    pmf = np.exp(log_r)
+    pmf /= pmf.sum()
+    return pmf
+
+
+def _singles_pmfs(probs: npt.NDArray[np.float64]) -> list[npt.NDArray[np.float64]]:
+    """只出現一次的機率，分批用動態規劃算出小段分布。"""
+    polys: list[npt.NDArray[np.float64]] = []
+    chunk = 32
+    full = (len(probs) // chunk) * chunk
+    if full:
+        mat = probs[:full].reshape(-1, chunk)
+        dp = np.zeros((mat.shape[0], chunk + 1), dtype=np.float64)
+        dp[:, 0] = 1.0
+        for j in range(chunk):
+            pj = mat[:, j]
+            qj = 1.0 - pj
+            dp[:, 1 : j + 2] = dp[:, 1 : j + 2] * qj[:, None] + dp[:, : j + 1] * pj[:, None]
+            dp[:, 0] *= qj
+        polys.extend(dp[i] for i in range(dp.shape[0]))
+    if full < len(probs):
+        dist = np.array([1.0], dtype=np.float64)
+        for p in probs[full:]:
+            nxt = np.empty(len(dist) + 1, dtype=np.float64)
+            nxt[0] = dist[0] * (1.0 - p)
+            nxt[1:-1] = dist[1:] * (1.0 - p) + dist[:-1] * p
+            nxt[-1] = dist[-1] * p
+            dist = nxt
+        polys.append(dist)
+    return polys
+
+
+def luck_chance(category: str, ways: Iterable[int], successes: int) -> float:
+    """沒有預測能力時，達標期數大於或等於 successes 的精確機率（卜瓦松二項分布右尾）。"""
+    total = OUTCOMES[category]
+    values = list(ways)
+    if not values:
+        raise ValueError("至少要有一期")
+    counts = Counter(values)
+    for w in counts:
+        if not 0 <= w <= total:
+            raise ValueError(f"ways 必須介於 0 和 {total} 之間：{w}")
+    if successes <= 0:
+        return 1.0
+    if successes > len(values):
+        return 0.0
+    sure = counts.pop(total, 0)
+    counts.pop(0, None)
+    needed = successes - sure
+    if needed <= 0:
+        return 1.0
+    if needed > sum(counts.values()):
+        return 0.0
+    polys: list[npt.NDArray[np.float64]] = []
+    singles: list[float] = []
+    for w, count in counts.items():
+        prob = w / total
+        if count == 1:
+            singles.append(prob)
+        else:
+            polys.append(_binomial_pmf(count, prob))
+    if singles:
+        polys.extend(_singles_pmfs(np.array(singles, dtype=np.float64)))
+    heap: list[tuple[int, int, npt.NDArray[np.float64]]] = []
+    seq = 0
+    for poly in polys:
+        heapq.heappush(heap, (len(poly), seq, poly))
+        seq += 1
+    while len(heap) > 1:
+        _, _, first = heapq.heappop(heap)
+        _, _, second = heapq.heappop(heap)
+        merged = np.convolve(first, second)
+        heapq.heappush(heap, (len(merged), seq, merged))
+        seq += 1
+    dist = heap[0][2]
+    return float(min(1.0, max(0.0, dist[needed:].sum())))

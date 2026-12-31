@@ -19,6 +19,7 @@ export interface Measured {
   structure_gain: number | null
   prediction_gain: number | null
   same_as: string | null
+  luck_chance: number | null
 }
 
 export interface RankingPage {
@@ -30,6 +31,7 @@ export interface RankingPage {
   last: number
   baseline: number
   margin: number
+  beyond_luck: number
   rows: Measured[]
 }
 
