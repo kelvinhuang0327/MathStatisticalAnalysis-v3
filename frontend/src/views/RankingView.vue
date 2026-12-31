@@ -3,10 +3,11 @@ import { computed, ref, watch } from 'vue'
 
 import { useRequest, type Options, type RankingPage } from '../api'
 import ChoiceRow from '../components/ChoiceRow.vue'
+import GainExplanation from '../components/GainExplanation.vue'
 import GainValue from '../components/GainValue.vue'
 import ProblemNote from '../components/ProblemNote.vue'
 import StrategyDrawer from '../components/StrategyDrawer.vue'
-import { percent } from '../format'
+import { percent, probability } from '../format'
 import { useQuery } from '../page'
 
 const TOP = 10
@@ -51,11 +52,9 @@ const unranked = computed(() => ranking.data.value?.rows.filter((row) => row.ran
 /** 組合完全相同的策略只佔一個名次；平常收成一列，看全部時才逐一列出。 */
 const distinct = computed(() => ranked.value.filter((row) => row.same_as === null))
 const visible = computed(() => (everything.value ? ranked.value : distinct.value.slice(0, TOP)))
+const hasUnknownLuck = computed(() => distinct.value.some((row) => row.luck_chance === null))
 const twins = (code: string) => ranked.value.filter((row) => row.same_as === code).length
 const beyondLuck = (value: number | null) => value !== null && value < BEYOND_LUCK_THRESHOLD
-const chance = (value: number | null) =>
-  value === null ? '—' : value < 0.0001 ? '<0.01%' : percent(value)
-
 const open = (code: string) => set({ strategy: code }, true)
 const close = () => set({ strategy: null })
 </script>
@@ -99,8 +98,8 @@ const close = () => set({ strategy: null })
     <p v-else-if="!ranking.data.value" class="empty">讀取中…</p>
     <section v-else :class="{ stale: ranking.loading.value }" :aria-busy="ranking.loading.value">
       <p class="facts">
-        基準 <strong>{{ percent(ranking.data.value.baseline) }}</strong
-        >，運氣造成的上下浮動約 <strong>±{{ (ranking.data.value.margin * 100).toFixed(2) }}</strong>
+        隨機基準 <strong>{{ percent(ranking.data.value.baseline) }}</strong
+        >，隨機起伏約在基準上下 <strong>±{{ (ranking.data.value.margin * 100).toFixed(2) }}</strong>
         個百分點。<br />
         <span class="soft"
           >每個策略都用相同的 {{ ranking.data.value.periods.toLocaleString() }} 期（{{
@@ -109,18 +108,19 @@ const close = () => set({ strategy: null })
           – {{ ranking.data.value.last }}）比較。</span
         >
       </p>
-      <p class="gain-explainer">
-        結構增益是這種排法的期望達標率比隨機排法高多少；預測增益是實際達標率比這種排法的期望高多少。預測增益還要對照運氣範圍，不能只看增益就認定策略有預測力。
-      </p>
+      <GainExplanation />
 
       <template v-if="ranked.length">
         <p class="luck-summary">
-          <template v-if="ranking.data.value.beyond_luck === 0">
-            這張排行沒有策略超過運氣範圍，名次先後可能只是碰巧。
+          <template v-if="ranking.data.value.beyond_luck === 0 && hasUnknownLuck">
+            有策略缺少修正後運氣機率，無法判斷是否超過運氣範圍。
+          </template>
+          <template v-else-if="ranking.data.value.beyond_luck === 0">
+            這張排行沒有策略的修正後運氣機率低於 5%，名次先後可能只是碰巧。
           </template>
           <template v-else>
-            這張排行有 <strong>{{ ranking.data.value.beyond_luck }}</strong> 個策略超過運氣範圍。
-            <span class="soft">這是看實際結果有沒有高過自己的排法期望，不代表達標率比其他策略高。</span>
+            這張排行有 <strong>{{ ranking.data.value.beyond_luck }}</strong> 個策略的修正後運氣機率低於 5%。
+            <span v-if="hasUnknownLuck" class="soft">另有策略缺少機率資料，無法判定。</span>
           </template>
         </p>
         <div class="mobile-metrics" aria-label="排行重點">
@@ -132,6 +132,7 @@ const close = () => set({ strategy: null })
                 <span class="soft code">{{ row.code }}</span>
               </div>
               <span v-if="beyondLuck(row.luck_chance)" class="beyond-luck">超過運氣範圍</span>
+              <span v-else-if="row.luck_chance === null" class="soft">運氣範圍無法判定</span>
             </div>
             <dl class="metric-grid">
               <div>
@@ -144,16 +145,37 @@ const close = () => set({ strategy: null })
               </div>
               <div>
                 <dt>結構增益</dt>
-                <dd><GainValue :value="row.structure_gain" /></dd>
+                <dd>
+                  <GainValue :value="row.structure_gain" />
+                  <span v-if="row.structure_gain !== null"> 個百分點</span>
+                </dd>
               </div>
               <div>
                 <dt>預測增益</dt>
-                <dd><GainValue :value="row.prediction_gain" /></dd>
+                <dd>
+                  <GainValue :value="row.prediction_gain" />
+                  <span v-if="row.prediction_gain !== null"> 個百分點</span>
+                </dd>
               </div>
             </dl>
           </article>
         </div>
-        <p class="table-help">完整欄位在下表；左右滑動可查看名次、達標期數、差值與運氣機率。</p>
+        <p class="actions">
+          <button
+            v-if="everything || ranked.length > visible.length"
+            type="button"
+            class="quiet"
+            @click="everything = !everything"
+          >
+            {{ everything ? `只看前 ${Math.min(TOP, distinct.length)} 個` : `顯示全部 ${ranked.length} 個` }}
+          </button>
+          <button type="button" class="quiet" :aria-pressed="gains" @click="gains = !gains">
+            {{ gains ? '隱藏詳細欄位' : '顯示增益與修正後機率' }}
+          </button>
+        </p>
+        <p class="table-help">
+          先按上方按鈕展開詳細欄位，再左右滑動查看名次、達標期數、差值與修正後機率。
+        </p>
         <div class="scroll-x ranking-scroll" role="region" aria-label="策略排行完整欄位" tabindex="0">
           <table class="ranking">
             <thead>
@@ -167,7 +189,7 @@ const close = () => set({ strategy: null })
                 <template v-if="gains">
                   <th scope="col" class="number">結構增益</th>
                   <th scope="col" class="number">預測增益</th>
-                  <th scope="col" class="number">運氣也能達到的機率</th>
+                  <th scope="col" class="number">修正後運氣機率</th>
                 </template>
               </tr>
             </thead>
@@ -190,28 +212,12 @@ const close = () => set({ strategy: null })
                 <template v-if="gains">
                   <td class="number"><GainValue :value="row.structure_gain" /></td>
                   <td class="number"><GainValue :value="row.prediction_gain" /></td>
-                  <td class="number">{{ chance(row.luck_chance) }}</td>
+                  <td class="number">{{ probability(row.luck_chance) }}</td>
                 </template>
               </tr>
             </tbody>
           </table>
         </div>
-        <p class="actions">
-          <button
-            v-if="everything || ranked.length > visible.length"
-            type="button"
-            class="quiet"
-            @click="everything = !everything"
-          >
-            {{ everything ? `只看前 ${Math.min(TOP, distinct.length)} 個` : `顯示全部 ${ranked.length} 個` }}
-          </button>
-          <button type="button" class="quiet" :aria-pressed="gains" @click="gains = !gains">
-            {{ gains ? '隱藏詳細欄位' : '顯示增益與運氣機率' }}
-          </button>
-        </p>
-        <p class="soft luck-note">
-          就算全部策略都沒有預測能力，平均每 20 張排行也會有 1 張出現這個標示。
-        </p>
       </template>
 
       <details v-if="unranked.length" :open="!ranked.length">
@@ -236,11 +242,17 @@ const close = () => set({ strategy: null })
               </div>
               <div>
                 <dt>結構增益</dt>
-                <dd><GainValue :value="row.structure_gain" /></dd>
+                <dd>
+                  <GainValue :value="row.structure_gain" />
+                  <span v-if="row.structure_gain !== null"> 個百分點</span>
+                </dd>
               </div>
               <div>
                 <dt>預測增益</dt>
-                <dd><GainValue :value="row.prediction_gain" /></dd>
+                <dd>
+                  <GainValue :value="row.prediction_gain" />
+                  <span v-if="row.prediction_gain !== null"> 個百分點</span>
+                </dd>
               </div>
             </dl>
             <p class="reason">原因：{{ row.reason }}</p>
@@ -284,15 +296,6 @@ const close = () => set({ strategy: null })
 <style scoped>
 .luck-summary {
   margin: 0 0 12px;
-}
-
-.luck-note {
-  margin: 0 0 12px;
-}
-
-.gain-explainer {
-  margin: 0 0 16px;
-  color: var(--ink-soft);
 }
 
 .beyond-luck {

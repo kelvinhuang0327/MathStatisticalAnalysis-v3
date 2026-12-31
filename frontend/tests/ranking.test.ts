@@ -51,7 +51,7 @@ const ROWS = [
 const DETAIL: StrategyPage = {
   code: 'B-0001', title: 'method 1', category: 'B649', groups: 5,
   windows: [
-    { window: '750', label: '近 750 期', periods: 750, baseline: 0.1455, margin: 0.0252, ranked: 12, result: row(1) },
+    { window: '750', label: '近 750 期', periods: 750, baseline: 0.1455, margin: 0.0252, ranked: 12, result: row(1, { luck_chance: 0.022 }) },
     {
       window: 'all', label: '全期', periods: 1943, baseline: 0.14, margin: 0.015, ranked: 3,
       result: row(1, { rank: null, rate: null, reason: '期數不足 1,900 / 1,943' }),
@@ -146,8 +146,9 @@ test('排行重點先顯示期望達標率與兩種增益，完整欄位可展�
   expect(app.get('.mobile-metrics').text()).toContain('期望達標率')
   expect(app.get('.mobile-metrics').text()).toContain('結構增益')
   expect(app.get('.mobile-metrics').text()).toContain('預測增益')
+  expect(app.get('.mobile-metrics').text()).toContain('個百分點')
   expect(app.get('table.ranking thead').text()).not.toContain('結構增益')
-  await button('顯示增益與運氣機率').trigger('click')
+  await button('顯示增益與修正後機率').trigger('click')
   expect(app.get('table.ranking thead').text()).toContain('期望達標率')
   expect(app.get('table.ranking thead').text()).toContain('結構增益')
   expect(app.get('table.ranking tbody tr').text()).toContain('▼−1.00')
@@ -196,7 +197,10 @@ test('詳情有各期間成績、走勢、分段與相關策略，按上一頁�
   expect(drawer.get('.mobile-metrics').text()).toContain('15.00%')
   expect(drawer.get('.mobile-metrics').text()).toContain('結構增益')
   expect(drawer.get('.mobile-metrics').text()).toContain('預測增益')
-  expect(drawer.text()).toContain('預測增益落在運氣範圍內時，不能當成預測有效')
+  expect(drawer.get('.mobile-metrics').text()).toContain('修正後運氣機率2.20%')
+  expect(drawer.get('.mobile-metrics').text()).not.toContain('個百分點個百分點')
+  expect(drawer.text()).toContain('兩種增益都不能單獨證明有預測能力')
+  expect(drawer.get('tbody tr:last-child td').attributes('colspan')).toBe('8')
   await drawer.get('.chart').trigger('keydown', { key: 'ArrowLeft' })
   expect(drawer.get('.tip').text()).toContain('到 108000001，共 900 期')
   expect(asked.some((path) => path.includes('/periods'))).toBe(false)
@@ -226,19 +230,22 @@ test('沒有資料時說明原因，重新讀取後恢復', async () => {
   expect(names()).toHaveLength(10)
 })
 
-test('沒有策略超過運氣範圍時顯示提示與 1/20 說明', async () => {
+test('沒有低於 5% 的已知機率時說明未知值，不保證固定比例', async () => {
   await start()
-  expect(app.text()).toContain('這張排行沒有策略超過運氣範圍，名次先後可能只是碰巧。')
-  expect(app.text()).toContain('就算全部策略都沒有預測能力，平均每 20 張排行也會有 1 張出現這個標示。')
+  expect(app.text()).toContain('有策略缺少修正後運氣機率，無法判斷是否超過運氣範圍')
+  expect(app.text()).toContain('± 表示隨機基準附近的約略浮動')
+  expect(app.text()).toContain('低於 5% 才標示「超過運氣範圍」')
+  expect(app.text()).not.toContain('每 20 張排行')
   expect(app.findAll('.beyond-luck')).toHaveLength(0)
-  expect(app.text()).not.toContain('標示是和策略自己的期望達標率比')
+  expect(app.get('.table-help').text()).toContain('先按上方按鈕展開詳細欄位，再左右滑動')
+  expect(app.get('.actions').element.compareDocumentPosition(app.get('.ranking-scroll').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 })
 
 test('只標示修正後機率低於 5% 的策略，並於顯示增益時列出機率欄', async () => {
   answers['/api/ranking'] = () =>
     page(
       [
-        row(1, { luck_chance: 0.022 }),
+        row(1, { luck_chance: 0.049999 }),
         row(2, { luck_chance: 0.05 }),
         row(3, { luck_chance: 0.00005 }),
         row(4, { luck_chance: null }),
@@ -247,21 +254,25 @@ test('只標示修正後機率低於 5% 的策略，並於顯示增益時列出�
       2,
     )
   await start()
-  expect(app.text()).toContain('這張排行有 2 個策略超過運氣範圍。')
-  expect(app.text()).toContain('這是看實際結果有沒有高過自己的排法期望，不代表達標率比其他策略高。')
+  expect(app.text()).toContain('這張排行有 2 個策略的修正後運氣機率低於 5%。')
+  expect(app.text()).toContain('至少一種只靠運氣就達到這個成績或更好的機率')
   const rows = app.findAll('table.ranking tbody tr')
   expect(rows[0]!.text()).toContain('超過運氣範圍')
   expect(rows[1]!.text()).not.toContain('超過運氣範圍')
   expect(rows[2]!.text()).toContain('超過運氣範圍')
   expect(rows[3]!.text()).not.toContain('超過運氣範圍')
-  expect(app.text()).not.toContain('運氣也能達到的機率')
+  expect(app.get('table.ranking thead').text()).not.toContain('修正後運氣機率')
+  const cards = app.get('.mobile-metrics').findAll('article')
+  expect(cards[3]!.text()).not.toContain('超過運氣範圍')
+  expect(cards[3]!.text()).toContain('運氣範圍無法判定')
 
-  await button('顯示增益與運氣機率').trigger('click')
-  expect(app.text()).toContain('運氣也能達到的機率')
-  expect(rows[0]!.text()).toContain('2.20%')
+  await button('顯示增益與修正後機率').trigger('click')
+  expect(app.get('table.ranking thead').text()).toContain('修正後運氣機率')
+  expect(rows[0]!.text()).toContain('<5%')
+  expect(rows[0]!.text()).toContain('超過運氣範圍')
   expect(rows[1]!.text()).toContain('5.00%')
   expect(rows[2]!.text()).toContain('<0.01%')
-  expect(rows[3]!.text()).toContain('—')
+  expect(rows[3]!.text()).toContain('無法判定')
 
   await button('顯示全部 5 個').trigger('click')
   const expanded = app.findAll('table.ranking tbody tr')

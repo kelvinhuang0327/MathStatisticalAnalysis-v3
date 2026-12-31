@@ -85,6 +85,8 @@ def test_gains_split_the_difference(store: Store) -> None:
         plain = [(tuple(n + 1 for n in range(39) if g >> n & 1), None) for g in packed]
         ways = reference.count("T539", plain)["T539-1"]
         baseline = reference.random_baseline(["T539-1"], 2)
+        assert row.rate is not None and row.expected is not None
+        assert row.structure_gain is not None and row.prediction_gain is not None
         assert row.expected == Fraction(ways, reference.outcomes("T539"))
         assert row.structure_gain == row.expected - baseline
         assert row.prediction_gain == row.rate - row.expected
@@ -214,6 +216,7 @@ def test_parameters_from_future_data_never_get_a_rank(
 def test_a_strategy_using_a_listed_one_says_which(crowded: Store) -> None:
     rows = {row.name: row for row in rank(crowded, "B649", 5, Window.RECENT_50).rows}
     reason = rows["research_k5_switch_r9_orthogonal_quick_251_layout"].reason
+    assert reason is not None
     assert reason.startswith(
         "參數用到未來資料：這個策略用了「composite quick ts3 markov freqort」的結果。"
     )
@@ -359,8 +362,13 @@ def test_random_strategies_average_out_to_the_baseline(tmp_path: Path) -> None:
         add(store, f"random-{number}", results, groups=2)
     rows = rank(store, "T539", 2, Window.RECENT_50).rows
     assert len(rows) == 100 and all(row.rank for row in rows)
-    assert abs(sum(row.structure_gain for row in rows) / 100) < 0.001
-    assert abs(sum(row.prediction_gain for row in rows) / 100) < 0.02
+    structure = prediction = Fraction()
+    for row in rows:
+        assert row.structure_gain is not None and row.prediction_gain is not None
+        structure += row.structure_gain
+        prediction += row.prediction_gain
+    assert abs(structure / 100) < 0.001
+    assert abs(prediction / 100) < 0.02
     assert OUTCOMES["T539"] == reference.outcomes("T539")
 
 
