@@ -14,12 +14,15 @@ import fcntl
 import gzip
 import hashlib
 import os
+import re
 import shutil
+import signal
 import sqlite3
+import subprocess
 import time
 import zlib
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple
@@ -34,6 +37,8 @@ CHUNK_SIZE = 1024 * 1024
 COMPARE_BATCH = 20_000
 EXTRA_SPACE = 32 * 1024 * 1024
 BACKUP_PATTERN = "msa-*.db.gz"
+BACKUP_NAME = re.compile(r"msa-\d{8}-\d{6}\.db\.gz")
+RCLONE_TIMEOUT = 600.0
 
 
 class BackupError(Exception):
@@ -113,6 +118,83 @@ def latest_backup(folder: Path | None = None) -> Path | None:
         return None
     found = sorted(path for path in directory.glob(BACKUP_PATTERN) if path.is_file())
     return found[-1] if found else None
+
+
+def _rclone_destination(folder: str, name: str) -> str:
+    return f"{folder.rstrip('/')}/{name}"
+
+
+def _run_rclone(args: list[str], deadline: float) -> str:
+    executable = shutil.which("rclone")
+    if executable is None:
+        raise BackupError("已設定 MSA_BACKUP_COPY，但找不到 rclone。")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise BackupError("rclone 作業超過 10 分鐘。")
+    command = [executable, *args, "--tpslimit", "1", "--retries", "3"]
+    try:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            start_new_session=True,
+        )
+    except OSError:
+        raise BackupError("無法啟動 rclone。") from None
+    try:
+        stdout, _ = process.communicate(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        _stop_rclone(process)
+        raise BackupError("rclone 作業超過 10 分鐘。") from None
+    except KeyboardInterrupt:
+        _stop_rclone(process)
+        raise BackupError("rclone 作業已由使用者停止。") from None
+    if process.returncode:
+        raise BackupError(f"rclone {args[0]} 失敗。")
+    return stdout or ""
+
+
+def _stop_rclone(process: subprocess.Popen[str]) -> None:
+    if process.poll() is None:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            with suppress(OSError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+
+
+def _remote_backups(folder: str, deadline: float) -> list[str]:
+    output = _run_rclone(["lsf", "--files-only", folder], deadline)
+    return sorted(name for name in output.splitlines() if BACKUP_NAME.fullmatch(name))
+
+
+def _copy_backup_out(archive: Path) -> None:
+    destination = os.environ.get("MSA_BACKUP_COPY")
+    if not destination:
+        return
+    deadline = time.monotonic() + RCLONE_TIMEOUT
+    remote_archive = _rclone_destination(destination, archive.name)
+    _run_rclone(["copyto", "--immutable", str(archive), remote_archive], deadline)
+    _run_rclone(
+        ["check", "--one-way", "--include", archive.name, str(archive.parent), destination],
+        deadline,
+    )
+    names = _remote_backups(destination, deadline)
+    obsolete = names[:-3]
+    for name in obsolete:
+        _run_rclone(["deletefile", _rclone_destination(destination, name)], deadline)
+
+
+def _restore_remote_backup(folder: str, work: Path, deadline: float) -> Path:
+    names = _remote_backups(folder, deadline)
+    if not names:
+        raise BackupError("rclone 目的地沒有可還原的備份檔。")
+    archive = work / names[-1]
+    _run_rclone(["copyto", _rclone_destination(folder, names[-1]), str(archive)], deadline)
+    return archive
 
 
 @contextmanager
@@ -348,6 +430,7 @@ def backup(
             latest = latest_backup(dest_dir)
             if latest is not None and _same_as_latest(copy_sha, latest):
                 _clean_work(folder)
+                _copy_backup_out(latest)
                 total = time.monotonic() - started
                 timings = BackupTimings(t_copy, 0.0, 0.0, 0.0, 0.0, 0.0, total)
                 return BackupResult(latest, latest.stat().st_size, True, timings)
@@ -375,6 +458,7 @@ def backup(
             published = places.publish_backup(staged_gz, name, dest_dir)
             t_publish = time.monotonic() - t0
             size = published.stat().st_size
+            _copy_backup_out(published)
         finally:
             _clean_work(folder)
 
@@ -400,16 +484,23 @@ def restore(
         archive = latest_backup(source)
     else:
         archive = source
-    if archive is None or not archive.is_file():
+    remote_destination = os.environ.get("MSA_BACKUP_COPY") if source is None else None
+    if (archive is None or not archive.is_file()) and not remote_destination:
         raise BackupError("找不到備份檔案，無法還原。")
 
-    needed = archive.stat().st_size * 8 + EXTRA_SPACE
     with _work_dir(work) as folder:
         _clean_work(folder)
-        _check_space(folder, needed)
-        _check_space(target.parent, needed)
         restored_path = folder / "restored.db"
         try:
+            if (archive is None or not archive.is_file()) and remote_destination:
+                archive = _restore_remote_backup(
+                    remote_destination, folder, time.monotonic() + RCLONE_TIMEOUT
+                )
+            if archive is None or not archive.is_file():
+                raise BackupError("找不到備份檔案，無法還原。")
+            needed = archive.stat().st_size * 8 + EXTRA_SPACE
+            _check_space(folder, needed)
+            _check_space(target.parent, needed)
             t0 = time.monotonic()
             sha = _decompress(archive, restored_path)
             t_decompress = time.monotonic() - t0
