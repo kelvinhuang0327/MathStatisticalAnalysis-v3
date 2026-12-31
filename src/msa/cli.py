@@ -19,7 +19,6 @@ from msa.backfill import BackfillError, Progress, ahead, backfill
 from msa.backup import BackupError, backup, format_backup, format_restore, restore
 from msa.frontend import FrontendError, ensure_built
 from msa.intake import Intake, IntakeError
-from msa.legacy import forecasts
 from msa.legacy.baseline import BaselineError
 from msa.legacy.migrate import MigrationError, migrate
 from msa.places import ROOT, PlaceError
@@ -60,7 +59,10 @@ def run(port: int, open_browser: bool) -> int:
 
     server = uvicorn.Server(
         uvicorn.Config(
-            create_app(dist, source=forecasts.latest), host=HOST, port=port, log_level="warning"
+            create_app(dist, log=Path.home() / "Library/Logs/msa-v3/nightly-update.log"),
+            host=HOST,
+            port=port,
+            log_level="warning",
         )
     )
     url = f"http://{HOST}:{port}/"
