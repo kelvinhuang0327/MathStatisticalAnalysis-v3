@@ -904,3 +904,15 @@ def test_permission_denied_during_backup_gives_plain_message(
     assert "沒有權限" in err and "權限" in err
     assert "Traceback" not in err
     assert created.path.read_bytes() == previous
+
+
+def test_a_backup_from_before_the_new_tables_still_restores(home: Path) -> None:
+    with closing(sqlite3.connect(places.DATABASE)) as db:
+        for table in ("ahead", "clock_guard", "pending_conflict"):
+            db.execute(f"DROP TABLE {table}")
+        db.commit()
+    before = _snapshot(places.DATABASE)
+    backup()
+    places.DATABASE.unlink()
+    restore()
+    assert _snapshot(places.DATABASE) == before

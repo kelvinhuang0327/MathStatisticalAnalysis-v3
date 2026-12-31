@@ -29,7 +29,7 @@ from typing import NamedTuple
 
 from msa import places
 from msa.places import PlaceError
-from msa.store import Store, StoreError
+from msa.store import Store, StoreError, outdated
 
 TAIPEI = timezone(timedelta(hours=8))
 COMPRESS_LEVEL = 6
@@ -429,8 +429,9 @@ def _order_columns(db: sqlite3.Connection, table: str) -> str:
 
 def _check_store_schema(path: Path) -> None:
     try:
-        with closing(Store(path, read_only=True)):
-            pass
+        if not outdated(path):  # 舊版的備份照樣能還原，下次執行時會補上新的表
+            with closing(Store(path, read_only=True)):
+                pass
     except StoreError as error:
         raise BackupError(f"資料庫結構不符：{error}") from error
 
