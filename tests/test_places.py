@@ -179,6 +179,18 @@ def test_publishing_never_replaces_the_database(main: Path) -> None:
     assert (main / "second").exists()
 
 
+@pytest.mark.parametrize("end", ["-journal", "-wal", "-shm"])
+def test_publishing_refuses_files_left_by_an_old_database(main: Path, end: str) -> None:
+    (main / "data").mkdir(exist_ok=True)
+    left = main / "data" / f"msa.db{end}"
+    left.write_bytes(b"old")
+    (main / "new").write_bytes(b"new")
+    with pytest.raises(PlaceError, match=left.name):
+        publish(main / "new")
+    assert not places.DATABASE.exists()
+    assert left.read_bytes() == b"old"
+
+
 def test_backup_folder_and_publish_backup(main: Path) -> None:
     assert places.backup_folder() == main / "data" / "backup"
     first = main / "first.gz"

@@ -271,6 +271,40 @@ def test_restore_refuses_existing_database(home: Path) -> None:
     assert places.DATABASE.read_bytes() == before
 
 
+def test_restore_refuses_a_journal_left_by_a_crash(home: Path) -> None:
+    """備份後又更新過，更新途中當掉，只刪掉 msa.db。留下的日誌檔會弄壞還原好的資料庫。"""
+    script = (
+        "import os,sqlite3,sys;"
+        "db=sqlite3.connect(sys.argv[1],isolation_level=None);"
+        "db.execute('PRAGMA cache_size=5');db.execute('BEGIN');"
+        "db.executemany(\"INSERT INTO strategy(category,name,groups,code) VALUES('B649',?,5,?)\","
+        "[(f'{sys.argv[2]}-{n}',f'{sys.argv[2]}{n}') for n in range(int(sys.argv[3]))]);"
+        "db.execute('COMMIT') if sys.argv[4]=='done' else os._exit(1)"
+    )
+
+    def write(name: str, count: int, end: str) -> None:
+        command = [sys.executable, "-c", script, str(places.DATABASE), name, str(count), end]
+        subprocess.run(command, check=end == "done")
+
+    write("a", 2000, "done")
+    backup()
+    expected = _snapshot(places.DATABASE)
+    write("b", 4000, "done")
+    write("c", 9000, "crash")
+    journal = places.DATABASE.with_name("msa.db-journal")
+    assert journal.stat().st_size > 0
+    places.DATABASE.unlink()
+
+    with pytest.raises(PlaceError, match="msa.db-journal"):
+        restore()
+    assert not places.DATABASE.exists()
+    assert journal.exists()  # 只說明，不替使用者刪
+
+    journal.rename(home / "moved")
+    restore()
+    assert _snapshot(places.DATABASE) == expected
+
+
 def test_cli_update_keeps_periods_when_backup_fails(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

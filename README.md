@@ -93,6 +93,8 @@
 
 還原前同樣會先解壓縮到 `work/backup/` 並完成核對，通過後才放到 `data/msa.db`。如果已經有 `data/msa.db`，一律拒絕且不提供強制覆蓋的選項。
 
+資料庫壞掉要還原時，把 `data/msa.db` 和它旁邊的 `msa.db-journal`、`msa.db-wal`、`msa.db-shm` 一起移到別的地方。只移走 `msa.db` 的話，SQLite 會把舊的日誌檔寫進還原好的資料庫，所以程式也會拒絕。
+
 ## 測試
 
 ```bash

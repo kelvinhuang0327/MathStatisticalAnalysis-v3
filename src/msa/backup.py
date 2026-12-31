@@ -389,11 +389,10 @@ def restore(
     destination: Path | None = None,
     work: Path | None = None,
 ) -> RestoreResult:
-    """從備份還原正式資料庫。已經有正式資料庫時一律拒絕，不覆蓋。"""
+    """從備份還原正式資料庫。已經有正式資料庫或舊的日誌檔時一律拒絕，不覆蓋。"""
     started = time.monotonic()
     target = places.DATABASE if destination is None else destination
-    if target.exists():
-        raise PlaceError("已經有正式資料庫，不會覆蓋。")
+    places.check_vacant(target)
 
     if source is None:
         archive = latest_backup()
