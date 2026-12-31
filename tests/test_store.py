@@ -5,10 +5,11 @@ from pathlib import Path
 
 import pytest
 
+from msa import scoring as scoring_module
 from msa import store as sm
 from msa.groups import pack, pack_outcome
 from msa.periods import BOUNDARIES, closes_at
-from msa.scoring import score_version
+from msa.scoring import score_periods, score_version
 from msa.store import SCHEMA, Awaited, State, Store, StoreError, encode, outdated, upgrade
 
 DAY = "2026-01-01"
@@ -82,6 +83,26 @@ def test_scores_cannot_be_overwritten_and_keep_their_result(store: Store) -> Non
         with pytest.raises(sqlite3.IntegrityError, match="不能覆蓋|要先刪除成績"):
             store.db.execute(sql)
     assert rows(store, "score") == before
+
+
+@pytest.mark.parametrize(
+    ("period", "sealed_phase"),
+    [(END + 1, "保留期"), (GAP_END, "空窗期")],
+)
+def test_score_periods_rejects_sealed_periods_before_calculation(
+    period: int, sealed_phase: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def called(name: str) -> None:
+        calls.append(name)
+        raise AssertionError(f"{name} must not run for a sealed period")
+
+    monkeypatch.setattr(scoring_module, "mark", lambda *args: called("mark"))
+    monkeypatch.setattr(scoring_module, "exact_ways", lambda *args: called("exact_ways"))
+    with pytest.raises(ValueError, match=rf"第 {period} 期屬於{sealed_phase}"):
+        score_periods({period: ("P638-1", OUTCOME)}, [(period, [A, B])])
+    assert calls == []
 
 
 # 第 2 道：長度和組數相符
