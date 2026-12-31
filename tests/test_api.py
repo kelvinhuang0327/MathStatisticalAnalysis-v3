@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 
@@ -9,8 +10,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import reference
-from msa import upcoming
-from msa.api import create_app
+from msa import api, upcoming
+from msa.api import TAIWAN, create_app
 from msa.chance import random_chance
 from msa.details import CURVE_SKIPS, curve, find
 from msa.groups import pack, pack_outcome
@@ -67,6 +68,59 @@ def code_of(database: Path, name: str) -> str:
     with sqlite3.connect(database) as db:
         found = db.execute("SELECT code FROM strategy WHERE name=?", (name,)).fetchone()
     return str(found[0])
+
+
+def test_status_backup_files_and_age(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = tmp_path / "backup"
+    monkeypatch.setattr(api.places, "backup_folder", lambda: folder)
+    now = datetime(2027, 1, 3, 12, tzinfo=TAIWAN)
+    assert api._backup_status(now) == (None, False)
+    folder.mkdir()
+    (folder / "msa-20270101-115959.db.gz").write_bytes(b"old")
+    (folder / "msa-20270101-120000.db.gz").write_bytes(b"latest")
+    (folder / "msa-20270104-120000.db.gz.extra").write_bytes(b"ignored")
+    (folder / "msa-20271301-120000.db.gz").write_bytes(b"invalid date")
+    (folder / "msa-20270105-120000.db.gz").mkdir()
+    backup, unavailable = api._backup_status(now)
+    assert not unavailable and backup is not None
+    assert (backup.time, backup.size, backup.overdue) == (now - timedelta(days=2), 6, False)
+    backup, _ = api._backup_status(now + timedelta(seconds=1))
+    assert backup is not None and backup.overdue
+
+
+@pytest.mark.parametrize(
+    ("instant", "day"),
+    [
+        (datetime(2026, 12, 30, 16, tzinfo=UTC), 1),
+        (datetime(2027, 1, 13, 15, 59, 59, tzinfo=UTC), 14),
+        (datetime(2027, 1, 13, 16, tzinfo=UTC), 15),
+    ],
+)
+def test_status_parallel_taiwan_time(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, instant: datetime, day: int
+) -> None:
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr(api, "datetime", Clock)
+    response = client.get("/api/status")
+    assert response.status_code == 200
+    assert response.json()["parallel_day"] == day
+
+
+def test_status_unreadable_backup_does_not_hide_other_content(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "not-a-directory"
+    folder.write_text("unavailable")
+    monkeypatch.setattr(api.places, "backup_folder", lambda: folder)
+    response = client.get("/api/status")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["backup"] is None and body["backup_unavailable"] is True
+    assert body["categories"] and body["database_bytes"] > 0
 
 
 def test_choices_come_from_the_database(client: TestClient) -> None:

@@ -1,10 +1,12 @@
 """本機網頁服務：API 與編譯好的畫面。這裡只讀資料庫；補算交給 msa.backfill。"""
 
+import re
 import shutil
 import sqlite3
+import stat
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
 
@@ -16,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from msa import CATEGORIES, __version__, details, places, upcoming
 from msa.answers import (
     BackfillStatus,
+    BackupStatus,
     CategoryOption,
     CategoryStatus,
     ConflictOption,
@@ -60,6 +63,36 @@ WINDOWS = {
     "all": Window.FULL,
 }
 RECORDS_PER_PAGE = 20
+TAIWAN = timezone(timedelta(hours=8))
+PARALLEL_START = date(2026, 12, 31)
+BACKUP_NAME = re.compile(r"msa-[0-9]{8}-[0-9]{6}\.db\.gz\Z")
+
+
+def _backup_status(now: datetime) -> tuple[BackupStatus | None, bool]:
+    """檔名的時間是台灣時間；讀取失敗不影響其餘狀態。"""
+    try:
+        folder = places.backup_folder()
+        found = []
+        for path in folder.iterdir():
+            if not BACKUP_NAME.fullmatch(path.name):
+                continue
+            try:
+                stamp = datetime.strptime(path.name, "msa-%Y%m%d-%H%M%S.db.gz").replace(
+                    tzinfo=TAIWAN
+                )
+            except ValueError:
+                continue
+            info = path.stat()
+            if stat.S_ISREG(info.st_mode):
+                found.append((stamp, info.st_size))
+        if not found:
+            return None, False
+        stamp, size = max(found)
+        return BackupStatus(time=stamp, size=size, overdue=now - stamp > timedelta(days=2)), False
+    except FileNotFoundError:
+        return None, False
+    except OSError:
+        return None, True
 
 
 def _measured(row: Row) -> Measured:
@@ -378,11 +411,16 @@ def create_app(
         with reading() as store:
             categories = [_category_status(store, category) for category in CATEGORIES]
         file = database.stat()
+        now = datetime.now(TAIWAN)
+        backup, backup_unavailable = _backup_status(now)
         return SystemStatus(
             version=__version__,
             free_bytes=shutil.disk_usage(database.parent).free,
             database_bytes=file.st_size,
             database_changed_at=datetime.fromtimestamp(file.st_mtime, UTC),
+            backup=backup,
+            backup_unavailable=backup_unavailable,
+            parallel_day=(now.date() - PARALLEL_START).days + 1,
             categories=categories,
             work=[
                 WorkStatus(title=WORK[purpose], running=running)
