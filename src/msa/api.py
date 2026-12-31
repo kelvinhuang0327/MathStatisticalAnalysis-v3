@@ -54,6 +54,8 @@ from msa.chance import OUTCOMES
 from msa.groups import unpack
 from msa.intake import MANUAL, Conflict, Found, Intake, IntakeError, Updated, check
 from msa.naming import about, title
+from msa.notify import NIGHTLY_REASONS as NIGHTLY_REASONS
+from msa.notify import nightly_reason
 from msa.periods import Phase, following
 from msa.places import DATABASE, WORK, work_states
 from msa.ranking import RankingError, Row, Window, measure, rank
@@ -72,16 +74,6 @@ BACKUP_NAME = re.compile(r"msa-[0-9]{8}-[0-9]{6}\.db\.gz\Z")
 NIGHTLY_MARK = re.compile(r"^== ([0-9-]{10} [0-9:]{8}) (?:開始|結束代碼 ([0-9]+))$", re.MULTILINE)
 NIGHTLY_TAIL = 64 * 1024
 NIGHTLY_OVERDUE = timedelta(hours=26)
-# 紀錄裡出現的字句換成一句白話原因；排在前面的優先。
-NIGHTLY_REASONS = (
-    (("無法確認連到的是官方網站", "連不上官方網站"), "連不上官方網站，請確認網路。"),
-    (("資料格式和以前不同",), "官方網站的資料格式改變了，暫時讀不到。"),
-    (("有不同的內容",), "同一期有不同的內容，需要你選擇。"),
-    (("缺第",), "中間缺了期次，之後的先沒有加入。"),
-    (("空間不足",), "磁碟空間不足。"),
-    (("備份失敗",), "備份沒有完成。"),
-    (("另存失敗", "清理舊的另存備份失敗"), "另一份備份沒有存好；本機備份不受影響。"),
-)
 
 
 def _backup_status(now: datetime) -> tuple[BackupStatus | None, bool]:
@@ -143,14 +135,8 @@ def _nightly_status(log: Path | None, now: datetime) -> NightlyStatus:
         result, reason = "沒有跑完", "只有開始、沒有結束：可能還在更新，或中途被中斷。"
     elif last[2] == "0":
         result, reason = "成功", "更新、計算與備份都完成了。"
-    elif last[2] == "130":
-        result, reason = "失敗", "更新在完成前被停止。"
     else:
-        result = "失敗"
-        reason = next(
-            (plain for words, plain in NIGHTLY_REASONS if any(word in output for word in words)),
-            "有步驟沒有完成。請按「更新到最新」查看原因。",
-        )
+        result, reason = "失敗", nightly_reason(output, int(last[2]))
     return NightlyStatus(result=result, at=at, reason=reason, overdue=now - at > NIGHTLY_OVERDUE)
 
 

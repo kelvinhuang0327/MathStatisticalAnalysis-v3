@@ -8,8 +8,9 @@ import threading
 import time
 import webbrowser
 from collections.abc import Iterator, Sequence
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import TextIO
 
 import uvicorn
 
@@ -21,6 +22,7 @@ from msa.frontend import FrontendError, ensure_built
 from msa.intake import Intake, IntakeError
 from msa.legacy.baseline import BaselineError
 from msa.legacy.migrate import MigrationError, migrate
+from msa.notify import notify_failure
 from msa.places import ROOT, PlaceError
 from msa.store import Store, StoreError, outdated, upgrade
 
@@ -199,6 +201,30 @@ def fill() -> int:
     return 1 if finished.problems else 0
 
 
+class _Tee:
+    def __init__(self, stream: TextIO, output: list[str]) -> None:
+        self.stream = stream
+        self.output = output
+
+    def write(self, text: str) -> int:
+        self.output.append(text)
+        return self.stream.write(text)
+
+    def flush(self) -> None:
+        self.stream.flush()
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.stream, name)
+
+
+def _update_with_notification() -> int:
+    output: list[str] = []
+    with redirect_stdout(_Tee(sys.stdout, output)), redirect_stderr(_Tee(sys.stderr, output)):
+        result = update()
+    notify_failure(result, "".join(output))
+    return result
+
+
 def _ahead_lines() -> Iterator[str]:
     with closing(Store(places.DATABASE, read_only=True)) as store:
         for category in CATEGORIES:
@@ -253,7 +279,7 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.restore:
         return restore_database()
     if args.update:
-        return update()
+        return _update_with_notification()
     if args.backfill:
         return fill()
     return run(args.port, not args.no_browser)
