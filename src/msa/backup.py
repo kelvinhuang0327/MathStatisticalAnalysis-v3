@@ -338,6 +338,15 @@ def _online_copy(source: Path, destination: Path) -> None:
         with closing(_open_ro(source)) as src_db, closing(sqlite3.connect(destination)) as dst_db:
             src_db.backup(dst_db)
     except sqlite3.Error as error:
+        text = str(error).lower()
+        if "disk is full" in text:
+            raise BackupError(
+                "磁碟空間不足，無法建立備份。原有資料與備份都已保留，請騰出空間後再試一次。"
+            ) from error
+        if "readonly" in text or "permission" in text:
+            raise BackupError(
+                "沒有權限，無法建立備份。原有資料與備份都已保留，請確認資料夾與檔案權限後再試一次。"
+            ) from error
         raise BackupError(f"無法讀取正式資料庫：{error}") from error
 
 

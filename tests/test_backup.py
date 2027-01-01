@@ -916,3 +916,38 @@ def test_a_backup_from_before_the_new_tables_still_restores(home: Path) -> None:
     places.DATABASE.unlink()
     restore()
     assert _snapshot(places.DATABASE) == before
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        ("database or disk is full", "磁碟空間不足"),
+        ("attempt to write a readonly database", "沒有權限"),
+    ],
+)
+def test_online_copy_sqlite_errors_use_plain_message(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    detail: str,
+    expected: str,
+) -> None:
+    created = backup()
+    previous = created.path.read_bytes()
+    store = Store(places.DATABASE)
+    store.add_strategy("T539", f"synthetic-copy-{expected}", 1)
+    store.close()
+
+    class FullConnection:
+        def backup(self, _dst: object) -> None:
+            raise sqlite3.OperationalError(detail)
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(mod, "_open_ro", lambda _path: FullConnection())
+    assert make_backup() == 1
+    err = capsys.readouterr().err
+    assert expected in err
+    assert "無法讀取正式資料庫" not in err
+    assert created.path.read_bytes() == previous
