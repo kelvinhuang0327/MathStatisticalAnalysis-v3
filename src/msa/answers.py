@@ -247,6 +247,8 @@ class BackupStatus(BaseModel):
     time: datetime
     size: int
     overdue: bool
+    count: int
+    oldest: datetime
 
 
 class NightlyStatus(BaseModel):
@@ -256,6 +258,7 @@ class NightlyStatus(BaseModel):
     at: datetime | None
     reason: str
     overdue: bool  # 超過 26 小時沒有更新
+    copy_result: str = "沒有另存"
 
 
 class TrackingStatus(BaseModel):

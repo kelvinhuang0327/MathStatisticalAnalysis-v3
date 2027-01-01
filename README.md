@@ -93,9 +93,9 @@
 3. 解壓縮到 `work/backup/`。
 4. 執行 `quick_check`。
 5. 核對結構、觸發條件、每張表的筆數與內容都和複本相同。
-6. 放進 `data/backup/`，最後才刪掉前一份。
+6. 放進 `data/backup/`，最後才清理最新 7 份以外的備份；清理失敗會顯示檔名。
 
-只保留最新一份，檔名為 `msa-` 加上台灣時間（例如 `msa-20261231-220512.db.gz`）。電腦時間倒退過時，檔名改用前一份的時間加一秒，讓檔名的先後永遠等於備份的先後。空間不足時不會開始，並說明還需要多少空間。
+保留最新 7 份，檔名為 `msa-` 加上台灣時間（例如 `msa-20261231-220512.db.gz`）。電腦時間倒退過時，檔名改用前一份的時間加一秒，讓檔名的先後永遠等於備份的先後。空間不足時不會開始，並說明還需要多少空間。
 
 可選設定環境變數 `MSA_BACKUP_COPY`，值為 rclone 目的地資料夾。設定後，每次本機備份完成或略過時，都會用 rclone 另存一份同名的備份：
 
@@ -111,7 +111,9 @@
 ./msa run --restore
 ```
 
-還原前同樣會先解壓縮到 `work/backup/` 並完成核對，通過後才放到 `data/msa.db`。如果已經有 `data/msa.db`，一律拒絕且不提供強制覆蓋的選項；唯一的例外是它和備份內容完全相同（上次放好之後才被中斷），這時回報已經完成，什麼都不改。
+指定 `data/backup/` 裡的一份時，例如 `./msa run --restore msa-20261231-220512.db.gz`。檔名錯誤時會列出現有備份。
+
+還原前同樣會先解壓縮到 `work/backup/` 並完成核對，通過後才放到 `data/msa.db`。如果已經有 `data/msa.db`，一律拒絕且不提供強制覆蓋的選項。
 
 本機沒有備份而且已設定 `MSA_BACKUP_COPY` 時，還原會從 rclone 目的地下載最新一份到 `work/backup/`，再照相同步驟核對及還原。沒有設定時不需要安裝 rclone。
 
@@ -175,7 +177,7 @@ MSA_PARALLEL_OLD='舊程式庫的路徑' uv run --frozen pytest -s tests/test_pa
 | `frontend/tests/` | `*.test.ts` | 畫面測試 |
 | `tests/` | `test_*.py`、`public_safety.py`、`reference.py` | 後端測試、推送前檢查，以及獨立的核對程式 |
 | `data/` | `msa.db`、`msa.db-wal`、`msa.db-shm`、`msa.db-journal` | 唯一的正式資料庫。核對過才會放進來 |
-| `data/backup/` | `msa-*.db.gz` | 正式資料庫的備份，只留最新一份 |
+| `data/backup/` | `msa-*.db.gz` | 正式資料庫的備份，保留最新 7 份 |
 | `data/warm/ranking/` | `*.warm` | 排行用的暖機狀態，只算到挑選期終點（階段 10） |
 | `data/warm/next/` | `*.warm` | 預測下一期用的暖機狀態，排行不能讀（階段 10） |
 | `data/upload/` | 不限 | 你放進來的期次檔案。程式只讀，不改也不刪 |

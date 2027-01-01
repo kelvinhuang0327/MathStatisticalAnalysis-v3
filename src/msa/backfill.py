@@ -102,8 +102,8 @@ def missing(store: Store, category: str) -> int:
         (category, len(unregistered(store, category))),
     ).fetchone()
     (stored,) = store.db.execute(
-        "SELECT count(r.period) FROM strategy s JOIN version v ON v.strategy=s.id"
-        " JOIN result r ON r.version=v.id WHERE v.active=1 AND s.category=?",
+        "SELECT coalesce(sum((SELECT count(*) FROM result r WHERE r.version=v.id)),0)"
+        " FROM strategy s JOIN version v ON v.strategy=s.id WHERE v.active=1 AND s.category=?",
         (category,),
     ).fetchone()
     return int(expected - stored)
@@ -333,9 +333,12 @@ def _write(store: Store, computed: Computed) -> tuple[int, list[str]]:
                 for version, (_, state, groups) in fixed.items():
                     store.add_ahead(version, target, state, groups)
         if not store.verify_ahead(target):
+            behind = store.clock_behind()
+            if not behind:
+                store.remember_time()  # 記住這一期已經截止過，之後把時鐘往回調也不能再固定
             problems.append(
                 _clock_message(target)
-                if store.clock_behind()
+                if behind
                 else f"{target.category} 第 {target.period} 期過了截止時間，沒有全部固定"
             )
     return count, problems

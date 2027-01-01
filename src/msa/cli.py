@@ -17,7 +17,15 @@ import uvicorn
 from msa import CATEGORIES, places
 from msa.api import create_app
 from msa.backfill import BackfillError, Progress, ahead, backfill
-from msa.backup import BackupError, backup, format_backup, format_restore, restore
+from msa.backup import (
+    BACKUP_NAME,
+    BackupError,
+    backup,
+    format_backup,
+    format_restore,
+    local_backups,
+    restore,
+)
 from msa.frontend import FrontendError, ensure_built
 from msa.intake import Intake, IntakeError
 from msa.notify import notify_failure
@@ -122,6 +130,8 @@ def make_backup() -> int:
         print("備份已停止。前一份備份不受影響。", file=sys.stderr)
         return 130
     print(format_backup(result))
+    for error in result.cleanup_errors:
+        print(f"清理舊的本機備份失敗：{error}。新的一份已存好。", file=sys.stderr)
     if result.copied:
         print("已另存一份並核對內容。")
     if result.copy_error:
@@ -134,11 +144,19 @@ def make_backup() -> int:
     return 0
 
 
-def restore_database() -> int:
+def restore_database(name: str | None = None) -> int:
     signal.signal(signal.SIGINT, _stop_once)
+    source = None
+    if name is not None:
+        choices = local_backups()
+        source = next((path for path in choices if path.name == name), None)
+        if not BACKUP_NAME.fullmatch(name) or source is None:
+            print("備份檔名無效或不存在。現有備份：", file=sys.stderr)
+            print("\n".join(path.name for path in choices) or "沒有備份", file=sys.stderr)
+            return 1
     existed = places.DATABASE.exists()
     try:
-        result = restore()
+        result = restore(source=source)
     except (PlaceError, BackupError, StoreError) as error:
         print(error, file=sys.stderr)
         return 1
@@ -248,7 +266,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--update", action="store_true", help="取得新的期次、補算並備份，不啟動畫面"
     )
     run_parser.add_argument(
-        "--restore", action="store_true", help="從最新的備份還原正式資料庫；已有正式資料庫時拒絕"
+        "--restore",
+        nargs="?",
+        const=True,
+        metavar="檔名",
+        help="從最新或指定的備份還原正式資料庫；已有正式資料庫時拒絕",
     )
     args = parser.parse_args(argv)
     try:
@@ -263,7 +285,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _dispatch(args: argparse.Namespace) -> int:
     if args.restore:
-        return restore_database()
+        return restore_database(None if args.restore is True else args.restore)
     if args.update:
         return _update_with_notification()
     if args.backfill:

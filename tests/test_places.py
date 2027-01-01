@@ -202,8 +202,8 @@ def test_backup_folder_and_publish_backup(main: Path) -> None:
     assert not first.exists()
     saved_second = publish_backup(second, "msa-20261231-130000.db.gz")
     assert saved_second.read_bytes() == b"second"
-    assert not saved_first.exists()
-    assert list(places.backup_folder().iterdir()) == [saved_second]
+    assert saved_first.read_bytes() == b"first"
+    assert set(places.backup_folder().iterdir()) == {saved_first, saved_second}
     with pytest.raises(ValueError, match="不合規範"):
         publish_backup(second, "other.db.gz")
     with working("backup") as folder:

@@ -2,10 +2,15 @@
 
 import json
 import sqlite3
+import subprocess
+import sys
+import time
+from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,6 +18,7 @@ from fastapi.testclient import TestClient
 import reference
 from msa import api, upcoming
 from msa.api import TAIWAN, create_app
+from msa.backfill import Progress
 from msa.chance import random_chance
 from msa.details import CURVE_SKIPS, curve, find
 from msa.groups import pack, pack_outcome
@@ -130,6 +136,201 @@ def test_choices_come_from_the_database(client: TestClient) -> None:
     groups = {item["category"]: item["groups"] for item in body["categories"]}
     assert groups["T539"] == [{"groups": 1, "strategies": 3}, {"groups": 2, "strategies": 1}]
     assert groups["B649"] == []
+
+
+def test_status_cache_observes_external_writes_and_live_progress(
+    tmp_path: Path, database: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Running:
+        running = True
+        stopping = False
+        error = None
+        progress = Progress(1, 4, ())
+
+        def close(self) -> None:
+            pass
+
+    runner = Running()
+    dynamic = {"free": 100, "waiting": 2}
+    monkeypatch.setattr(api.shutil, "disk_usage", lambda _: SimpleNamespace(free=dynamic["free"]))
+    monkeypatch.setattr(
+        api, "ahead", lambda *_: SimpleNamespace(fixed=1, waiting=dynamic["waiting"])
+    )
+    count = 0
+    original = api._category_counts
+
+    def counted(store: Store, category: str) -> tuple[int, int | None, str | None, int, int, int]:
+        nonlocal count
+        count += 1
+        return original(store, category)
+
+    monkeypatch.setattr(api, "_category_counts", counted)
+    client = TestClient(create_app(tmp_path, database, runner=runner), base_url="http://127.0.0.1")
+    first = client.get("/api/status").json()
+    runner.progress = Progress(2, 4, ())
+    dynamic.update(free=90, waiting=0)
+    second = client.get("/api/status").json()
+    assert (first["backfill"]["done"], second["backfill"]["done"], count) == (1, 2, 3)
+    assert (first["free_bytes"], second["free_bytes"]) == (100, 90)
+    assert (first["categories"][0]["waiting"], second["categories"][0]["waiting"]) == (2, 0)
+
+    # 子程序在兩次請求之間各提交一次手動期次；兩筆必須落在同一秒。
+    script = """
+import sys, time
+from pathlib import Path
+from msa.store import Store
+store = Store(Path(sys.argv[1]))
+for line in sys.stdin:
+    store.add_periods('B649', [(int(line), '2026-01-01', int(sys.argv[2]))])
+    print(time.time_ns(), flush=True)
+store.close()
+"""
+    outcome = pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)
+    process = subprocess.Popen(
+        [sys.executable, "-u", "-c", script, str(database), str(outcome)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )  # fmt: skip
+    assert process.stdin is not None and process.stdout is not None
+    try:
+        period = BOUNDARIES["B649"].first + 1
+        same_second = False
+        for attempt in range(3):
+            now = time.time()
+            time.sleep(1 - now % 1 + 0.02)
+            stamps = []
+            for offset in range(2):
+                process.stdin.write(f"{period}\n")
+                process.stdin.flush()
+                stamps.append(int(process.stdout.readline()))
+                body = client.get("/api/status").json()
+                category = next(item for item in body["categories"] if item["category"] == "B649")
+                assert category["periods"] == attempt * 2 + offset + 1
+                period += 1
+            if stamps[0] // 1_000_000_000 == stamps[1] // 1_000_000_000:
+                same_second = True
+                break
+        assert same_second
+        assert count == 3 + 6 * (attempt + 1)
+    finally:
+        process.stdin.close()
+        process.stdout.close()
+        assert process.wait(timeout=10) == 0
+
+
+def test_ranking_and_details_share_bounded_cache_and_refresh_after_backfill(
+    tmp_path: Path, database: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: Counter[Window] = Counter()
+    original = api.rank
+
+    def counted(store: Store, category: str, groups: int, window: Window):
+        calls[window] += 1
+        return original(store, category, groups, window)
+
+    monkeypatch.setattr(api, "rank", counted)
+    client = TestClient(create_app(tmp_path, database), base_url="http://127.0.0.1")
+    path = "/api/ranking?category=T539&groups=1&window=300"
+    code = code_of(database, "daily539_apart_1bet")
+    initial = client.get(path).json()
+    assert client.get(path).json() == initial
+    detail = client.get(f"/api/strategies/{code}").json()
+    assert client.get(f"/api/strategies/{code}").json() == detail
+    assert calls[Window.RECENT_300] == 1
+
+    script = """
+import sys
+from pathlib import Path
+from msa.scoring import score_version
+from msa.store import State, Store
+store = Store(Path(sys.argv[1]))
+store.add_periods('T539', [(int(sys.argv[2]), '2026-12-09', int(sys.argv[3]))])
+store.add_results(int(sys.argv[4]), [(int(sys.argv[2]), State.COMPLETE, (int(sys.argv[5]),))])
+score_version(store, int(sys.argv[4]))
+store.close()
+"""
+    with sqlite3.connect(database) as db:
+        (version,) = db.execute(
+            "SELECT v.id FROM version v JOIN strategy s ON s.id=v.strategy "
+            "WHERE s.code=? AND v.active=1",
+            (code,),
+        ).fetchone()
+    period = BOUNDARIES["T539"].gap_end + 1
+    subprocess.run(
+        [sys.executable, "-c", script, str(database), str(period),
+         str(pack_outcome("T539", [1, 2, 3, 4, 5])), str(version), str(WIN)],
+        check=True,
+    )  # fmt: skip
+    assert client.get(path).json() == initial  # 切換後期次不列入排行
+    refreshed = client.get(f"/api/strategies/{code}").json()
+    assert refreshed["segments"][-1]["note"] != detail["segments"][-1]["note"]
+    assert calls[Window.RECENT_300] == 2
+
+
+def test_cache_does_not_keep_a_result_computed_during_an_external_commit(database: Path) -> None:
+    cache = api._DatabaseCache(database, limit=2)
+    calls = 0
+
+    def calculate() -> int:
+        nonlocal calls
+        calls += 1
+        with sqlite3.connect(database) as db:
+            (total,) = db.execute("SELECT count(*) FROM period WHERE category='B649'").fetchone()
+        if calls == 1:
+            script = """
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("INSERT INTO period(category,period,date,outcome,fingerprint) "
+           "VALUES('B649',?,'2026-01-01',1,?)", (int(sys.argv[2]), 'a' * 64))
+db.commit()
+"""
+            subprocess.run(
+                [sys.executable, "-c", script, str(database), str(BOUNDARIES["B649"].first + 1)],
+                check=True,
+            )
+        return int(total)
+
+    try:
+        assert cache.get(("count",), calculate) == 0
+        assert cache.get(("count",), calculate) == 1
+        assert cache.get(("count",), calculate) == 1
+        assert calls == 2
+        cache.get(("other",), lambda: 2)
+        cache.get(("third",), lambda: 3)
+        assert len(cache.items) == 2
+        assert cache.get(("count",), calculate) == 1
+        assert calls == 3
+    finally:
+        cache.close()
+
+
+def test_levels_cache_refreshes_after_an_external_commit(
+    tmp_path: Path, database: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    def levels(_store: Store, category: str) -> upcoming.Levels:
+        nonlocal calls
+        calls += 1
+        return upcoming.Levels(category, 750, ())
+
+    monkeypatch.setattr(upcoming, "levels", levels)
+    client = TestClient(create_app(tmp_path, database), base_url="http://127.0.0.1")
+    path = "/api/levels?category=T539"
+    assert client.get(path).json() == client.get(path).json()
+    assert calls == 1
+    script = """
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("INSERT INTO period(category,period,date,outcome,fingerprint) "
+           "VALUES('B649',?,'2026-01-01',1,?)", (int(sys.argv[2]), 'a' * 64))
+db.commit()
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, str(database), str(BOUNDARIES["B649"].first + 1)],
+        check=True,
+    )
+    assert client.get(path).status_code == 200
+    assert calls == 2
 
 
 def test_ranking_page_is_the_ranking_function(client: TestClient, database: Path) -> None:
@@ -484,3 +685,48 @@ def test_next_api_omits_removed_legacy_fields(client: TestClient) -> None:
     response = client.get("/api/next?category=T539")
     assert response.status_code == 200
     assert {"legacy", "legacy_note"}.isdisjoint(response.json())
+
+
+def test_the_app_no_longer_reads_the_old_system() -> None:
+    code = "import sys, msa.cli; sys.exit(any(m.startswith('msa.legacy') for m in sys.modules))"
+    assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+
+
+@pytest.mark.parametrize("count", [1, 7])
+def test_backup_status_count_and_oldest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    monkeypatch.setattr(api.places, "backup_folder", lambda: tmp_path)
+    for day in range(1, count + 1):
+        (tmp_path / f"msa-202701{day:02d}-120000.db.gz").write_bytes(b"x")
+    (tmp_path / "msa-old.db.gz").write_bytes(b"ignored")
+    found, unavailable = api._backup_status(datetime(2027, 1, 8, tzinfo=TAIWAN))
+    assert not unavailable and found is not None
+    assert found.count == count
+    assert found.oldest == datetime(2027, 1, 1, 12, tzinfo=TAIWAN)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("已另存一份並核對內容。", "已另存並核對"),
+        ("另存失敗：secret", "另存失敗"),
+        ("已另存一份並核對內容。\n清理舊的另存備份失敗：secret", "另存失敗"),
+        ("其他訊息", "沒有另存"),
+    ],
+)
+def test_nightly_copy_result_uses_last_completed_run(
+    tmp_path: Path, message: str, expected: str
+) -> None:
+    log = tmp_path / "log"
+    log.write_text(
+        START
+        + message
+        + "\n== 2027-01-02 22:01:00 結束代碼 0\n"
+        + START
+        + "另存失敗：unfinished secret\n",
+        encoding="utf-8",
+    )
+    found = api._nightly_status(log, datetime(2027, 1, 3, tzinfo=TAIWAN))
+    assert found.copy_result == expected
+    assert "secret" not in found.model_dump_json()
