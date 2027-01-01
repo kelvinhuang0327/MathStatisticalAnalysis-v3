@@ -70,7 +70,7 @@ def test_names_do_not_carry_dates_or_revisions(path: str) -> None:
 def test_only_known_local_files_are_accepted() -> None:
     known = [
         "data/msa.db", "data/msa.db-wal", "data/backup/msa-20270101.db.gz", "data/upload/期次.csv",
-        "data/warm/ranking/12.warm", "work/convert/msa.db", "work/convert/lock",
+        "data/warm/ranking/12.warm", "work/backfill/msa.db", "work/backfill/lock",
         "work/backup/copy.db", "work/backup/lock",
         ".venv/bin/python", "frontend/node_modules/a/b.js", "src/msa/__pycache__/a.pyc",
         ".DS_Store", ".claude/worktrees/a/README.md",
@@ -127,11 +127,11 @@ def main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_work_folder_is_removed_when_done_and_kept_after_an_error(main: Path) -> None:
-    with pytest.raises(RuntimeError), working("convert") as folder:
+    with pytest.raises(RuntimeError), working("backfill") as folder:
         (folder / "half").touch()
         raise RuntimeError
-    with working("convert") as folder:
-        assert folder == main / "work" / "convert"
+    with working("backfill") as folder:
+        assert folder == main / "work" / "backfill"
         assert (folder / "half").exists()  # 接續上次的進度
     assert not folder.exists()
 
@@ -141,18 +141,18 @@ def test_the_same_work_cannot_run_twice(main: Path) -> None:
         "import fcntl,sys;f=open(sys.argv[1],'w');fcntl.flock(f,fcntl.LOCK_EX);"
         "print('ready',flush=True);sys.stdin.read()"
     )
-    folder = main / "work" / "convert"
+    folder = main / "work" / "backfill"
     folder.mkdir(parents=True)
     with subprocess.Popen(
         [sys.executable, "-c", hold, str(folder / "lock")],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     ) as other:  # fmt: skip
         assert other.stdout and other.stdout.readline() == b"ready\n"
-        with pytest.raises(PlaceError, match="已經有一份"), working("convert"):
+        with pytest.raises(PlaceError, match="已經有一份"), working("backfill"):
             pass
         other.kill()
-    with working("convert"):  # 對方當掉後不必手動解鎖
-        with pytest.raises(PlaceError, match="已經有一份"), working("convert"):
+    with working("backfill"):  # 對方當掉後不必手動解鎖
+        with pytest.raises(PlaceError, match="已經有一份"), working("backfill"):
             pass
         assert folder.exists()
 
@@ -163,7 +163,7 @@ def test_unknown_work_and_worktrees_are_refused(
     with pytest.raises(ValueError, match="沒有這種工作"), working("mine"):
         pass
     monkeypatch.setattr(places, "ROOT", main / "somewhere")
-    with pytest.raises(PlaceError, match="工作樹只能讀"), working("convert"):
+    with pytest.raises(PlaceError, match="工作樹只能讀"), working("backfill"):
         pass
     assert not (main / "work").exists()
 

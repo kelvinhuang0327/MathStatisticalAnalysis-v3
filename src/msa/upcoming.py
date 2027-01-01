@@ -18,29 +18,6 @@ DEFAULT_GROUPS = 5
 _SKIPPED_ORDER = (State.FAILED, State.CLOSED, State.UNEVEN, State.WARMUP)
 
 
-class ForecastError(Exception):
-    """下期組合的來源不完整或格式不同，不顯示。"""
-
-
-class Proposal(NamedTuple):
-    label: str | None  # 不屬於任何策略時的名稱
-    strategy: str | None  # 策略的原始名稱
-    groups: tuple[int, ...]
-
-
-class Forecast(NamedTuple):
-    source: str
-    period: int
-    scheduled_at: datetime
-    produced_at: datetime
-    seen_until: int  # 產生時看過的最後一期
-    proposals: tuple[Proposal, ...]
-
-
-type Source = Callable[[str], Forecast | None]
-"""傳入類別，回傳最近一期的組合；還沒有產生就是空的。"""
-
-
 class StrategyEntry(NamedTuple):
     code: str
     title: str
@@ -92,8 +69,6 @@ class Plan(NamedTuple):
     groups: int | None
     skipped: dict[str, int]
     entries: tuple[Entry, ...]
-    legacy: tuple[Entry, ...]
-    legacy_note: str | None
 
 
 def levels(store: Store, category: str) -> Levels:
@@ -190,62 +165,17 @@ def _unpack_groups(
     return numbers, seconds or None
 
 
-def _read_legacy(
-    category: str,
-    period: int,
-    selected: int | None,
-    source: Source | None,
-    rule: str,
-    ways: Callable[[tuple[int, ...]], int],
-) -> tuple[tuple[Entry, ...], str | None]:
-    if source is None:
-        return (), None
-    try:
-        found = source(category)
-    except ForecastError as error:
-        return (), str(error)
-    if found is None:
-        return (), None
-    if found.period != period:
-        return (), f"舊系統的組合是第 {found.period} 期，與目前第 {period} 期不同，未顯示。"
-    entries: list[Entry] = []
-    for proposal in found.proposals:
-        if proposal.strategy is not None:
-            continue
-        size = len(proposal.groups)
-        if selected is not None and size != selected:
-            continue
-        numbers, seconds = _unpack_groups(proposal.groups)
-        expected = ways(proposal.groups) / OUTCOMES[category]
-        baseline = float(random_chance(rule, size))
-        entries.append(
-            Entry(
-                title=proposal.label or "舊系統組合",
-                code=None,
-                groups=size,
-                expected=expected,
-                baseline=baseline,
-                structure_gain=expected - baseline,
-                numbers=numbers,
-                seconds=seconds,
-                strategies=(),
-            )
-        )
-    return tuple(entries), None
-
-
 def plan(
     store: Store,
     category: str,
     groups: int | None = None,
-    source: Source | None = None,
     *,
     now: datetime | None = None,
 ) -> Plan:
     """讀取下一期事前固定的組合。只算選到的那個組數，相同號碼合併成一列。"""
     awaited = store.awaited(category)
     if awaited is None:
-        return Plan(category, None, None, None, None, False, (), None, {}, (), (), None)
+        return Plan(category, None, None, None, None, False, (), None, {}, ())
     closing = closes_at(awaited.date)
     expired = (now or datetime.now(UTC)) >= closing
     seen_row = store.db.execute(
@@ -341,7 +271,6 @@ def plan(
         ranked.sort(key=lambda pair: (-pair[0], pair[1].title, pair[1].code or ""))
         entries = [entry for _, entry in ranked]
 
-    legacy, legacy_note = _read_legacy(category, awaited.period, selected, source, rule, ways)
     return Plan(
         category=category,
         period=awaited.period,
@@ -353,6 +282,4 @@ def plan(
         groups=selected,
         skipped=skipped,
         entries=tuple(entries),
-        legacy=legacy,
-        legacy_note=legacy_note,
     )

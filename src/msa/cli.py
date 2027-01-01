@@ -20,8 +20,6 @@ from msa.backfill import BackfillError, Progress, ahead, backfill
 from msa.backup import BackupError, backup, format_backup, format_restore, restore
 from msa.frontend import FrontendError, ensure_built
 from msa.intake import Intake, IntakeError
-from msa.legacy.baseline import BaselineError
-from msa.legacy.migrate import MigrationError, migrate
 from msa.notify import notify_failure
 from msa.places import ROOT, PlaceError
 from msa.store import Store, StoreError, outdated, upgrade
@@ -78,19 +76,6 @@ def run(port: int, open_browser: bool) -> int:
 def _stop_once(*_: object) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # 直到程式結束都不再理會，收尾才不會被打斷
     raise KeyboardInterrupt
-
-
-def convert(source: Path) -> int:
-    signal.signal(signal.SIGINT, _stop_once)
-    try:
-        migrate(source)
-    except (PlaceError, MigrationError, BaselineError, StoreError) as error:
-        print(error, file=sys.stderr)
-        return 1
-    except KeyboardInterrupt:
-        print("已停止。重新執行同一個指令會接續。", file=sys.stderr)
-        return 130
-    return 0
 
 
 def update() -> int:
@@ -257,9 +242,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     run_parser.add_argument("--no-browser", action="store_true", help="不要自動開啟瀏覽器")
     run_parser.add_argument(
-        "--convert", type=Path, metavar="舊正式庫", help="轉入舊系統的全部結果，核對通過才啟用"
-    )
-    run_parser.add_argument(
         "--backfill", action="store_true", help="只補算缺少的期數，不啟動畫面；可以隨時中斷"
     )
     run_parser.add_argument(
@@ -280,8 +262,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _dispatch(args: argparse.Namespace) -> int:
-    if args.convert:
-        return convert(args.convert)
     if args.restore:
         return restore_database()
     if args.update:

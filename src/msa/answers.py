@@ -182,8 +182,6 @@ class NextPage(BaseModel):
     sizes: list[GroupCount] = []
     skipped: dict[str, int] = {}
     proposals: list[ProposedGroups] = []
-    legacy: list[ProposedGroups] = []
-    legacy_note: str | None = None
 
 
 class CategoryStatus(BaseModel):

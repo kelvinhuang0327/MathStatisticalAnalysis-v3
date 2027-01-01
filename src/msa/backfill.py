@@ -361,7 +361,7 @@ def backfill(
 ) -> Progress:
     """補算全部缺少的期數，寫入正式資料庫。stop 被設定時，寫完手上的部分就結束。"""
     if not places.DATABASE.is_file():
-        raise BackfillError("還沒有資料。先轉入舊系統的結果。")
+        raise BackfillError("還沒有資料。請先更新期次。")
     if shutil.disk_usage(places.DATABASE.parent).free < NEEDED_BYTES:
         raise BackfillError(f"可用空間不足 {NEEDED_BYTES / 1e9:.0f} GB，先騰出空間再補算。")
     stop = stop or threading.Event()

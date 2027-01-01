@@ -143,14 +143,14 @@ test('預設深色，切換後會記住', async () => {
 test('沒有資料才說明首次轉入與還原，重新讀取時改顯示目前的錯誤', async () => {
   const request = vi.fn()
     .mockResolvedValueOnce({
-      ok: false, status: 404, json: async () => ({ detail: '還沒有資料。先轉入舊系統的結果。' }),
+      ok: false, status: 404, json: async () => ({ detail: '還沒有資料。請先更新期次。' }),
     })
     .mockRejectedValue(new TypeError('offline'))
   vi.stubGlobal('fetch', request)
   const app = mount(App)
   await flushPromises()
   const alert = () => app.get('[role=alert]').text()
-  expect(alert()).toContain('轉入舊系統的結果')
+  expect(alert()).toContain('請先更新期次')
   expect(alert()).toContain('從備份還原')
   await app.get('[role=alert] button').trigger('click')
   await flushPromises()

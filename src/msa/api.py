@@ -80,8 +80,11 @@ def _backup_status(now: datetime) -> tuple[BackupStatus | None, bool]:
     """檔名的時間是台灣時間；讀取失敗不影響其餘狀態。"""
     try:
         folder = places.backup_folder()
+        found = []
+        vanished = False
         for _ in range(3):
-            found, vanished = [], False
+            found = []
+            vanished = False
             for path in folder.iterdir():
                 if not BACKUP_NAME.fullmatch(path.name):
                     continue
@@ -284,7 +287,6 @@ def _backfill_status(runner: Runner) -> BackfillStatus:
 def create_app(
     dist: Path,
     database: Path = DATABASE,
-    source: upcoming.Source = lambda _: None,
     runner: Runner | None = None,
     intake: Intake | None = None,
     log: Path | None = None,
@@ -324,7 +326,7 @@ def create_app(
     def reading() -> Iterator[Store]:
         """每次請求各自開啟，只讀不寫。"""
         if not database.is_file():
-            raise HTTPException(404, "還沒有資料。先轉入舊系統的結果。")
+            raise HTTPException(404, "還沒有資料。請先更新期次。")
         try:
             store = Store(database, read_only=True)
         except (StoreError, sqlite3.Error) as error:
@@ -461,7 +463,7 @@ def create_app(
             raise HTTPException(404, "沒有這個類別")
         with reading() as store:
             try:
-                found = upcoming.plan(store, category, groups, source)
+                found = upcoming.plan(store, category, groups)
             except LookupError as error:
                 raise HTTPException(404, str(error)) from error
         return NextPage(
@@ -476,8 +478,6 @@ def create_app(
             sizes=[GroupCount(groups=s.groups, strategies=s.strategies) for s in found.sizes],
             skipped=found.skipped,
             proposals=[_proposed(item) for item in found.entries],
-            legacy=[_proposed(item) for item in found.legacy],
-            legacy_note=found.legacy_note,
         )
 
     def _current_intake() -> IntakeStatus | None:

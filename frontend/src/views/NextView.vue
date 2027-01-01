@@ -120,7 +120,7 @@ async function copy(item: Proposed, key: string) {
   <ProblemNote v-if="problem" :message="problem" @retry="load" />
   <p v-else-if="!data" class="empty">讀取中…</p>
   <p v-else-if="data.period === null" class="empty">
-    {{ data.category }} 目前還沒有切換後的下一期。
+    {{ data.category }} 目前沒有下一期。
   </p>
   <section v-else :class="{ stale: loading }" :aria-busy="loading">
     <p v-if="data.expired" class="notice" role="status">
