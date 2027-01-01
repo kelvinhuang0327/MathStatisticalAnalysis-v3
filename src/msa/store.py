@@ -12,6 +12,7 @@
 import hashlib
 import json
 import sqlite3
+import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime
@@ -252,6 +253,13 @@ _GUARDS = {
 }
 SCHEMA |= _AHEAD | _GUARDS
 
+WRITE_TIMEOUT_SECONDS = 60
+"""寫入最多等其他連線一分鐘。"""
+READ_TIMEOUT_SECONDS = 5
+"""唯讀查詢維持原本的五秒等待上限。"""
+WRITE_RETRY_INTERVAL_SECONDS = 0.025
+WRITE_RETRY_TIMEOUT_MILLISECONDS = 0
+
 CLOCK_TOLERANCE = 60
 """自動校時的小幅回調不算倒退（秒）。"""
 
@@ -325,9 +333,33 @@ def _plainly() -> Iterator[None]:
         raise
 
 
+def _begin_write(db: sqlite3.Connection) -> None:
+    """等到舊讀者離開，再短暫取得獨佔鎖，避免長等時擋住新讀者。"""
+    deadline = time.monotonic() + WRITE_TIMEOUT_SECONDS
+    db.execute(f"PRAGMA busy_timeout={WRITE_RETRY_TIMEOUT_MILLISECONDS}")
+    try:
+        while True:
+            try:
+                db.execute("BEGIN EXCLUSIVE")
+                return
+            except sqlite3.OperationalError as error:
+                if not any(word in str(error).lower() for word in ("locked", "busy")):
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(WRITE_RETRY_INTERVAL_SECONDS, remaining))
+    finally:
+        db.execute(f"PRAGMA busy_timeout={int(WRITE_TIMEOUT_SECONDS * 1000)}")
+
+
 def outdated(path: Path) -> bool:
     """是不是少了後來新增的表或欄位的舊檔案。"""
-    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+    with closing(
+        sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=READ_TIMEOUT_SECONDS
+        )
+    ) as db:
         try:
             with _plainly():
                 return _structure(db) in (_BEFORE_AHEAD, _BEFORE_VERIFIED)
@@ -337,11 +369,15 @@ def outdated(path: Path) -> bool:
 
 def upgrade(path: Path) -> None:
     """替舊檔案補上後來新增的表與欄位。既有的內容不動，原本的事前固定照樣算數。"""
-    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)) as db:
+    with closing(
+        sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=rw", uri=True, timeout=WRITE_TIMEOUT_SECONDS
+        )
+    ) as db:
         db.isolation_level = None
         try:
             with _plainly():
-                db.execute("BEGIN IMMEDIATE")
+                _begin_write(db)
                 structure = _structure(db)
                 if structure == _BEFORE_AHEAD:
                     for statement in (_AHEAD | _GUARDS).values():
@@ -368,7 +404,11 @@ class Store:
         if create:
             path.touch(exist_ok=False)
         mode = "ro" if read_only else "rw"
-        self.db = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True)
+        timeout = READ_TIMEOUT_SECONDS if read_only else WRITE_TIMEOUT_SECONDS
+        self.db = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode={mode}", uri=True, timeout=timeout
+        )
+        self._writing_started_at: int | None = None
         self.db.isolation_level = None
         with _plainly():
             self.db.execute("PRAGMA foreign_keys=ON")
@@ -390,18 +430,24 @@ class Store:
         if self.db.in_transaction:
             yield
             return
+        started_at = int(datetime.now(UTC).timestamp())
         with _plainly():
-            self.db.execute("BEGIN IMMEDIATE")
-            try:
-                yield
-                self.db.execute("COMMIT")  # 別的程式還在讀時，這裡也可能失敗
-            except BaseException as error:
-                if self.db.in_transaction:
-                    with suppress(sqlite3.Error):
-                        self.db.execute("ROLLBACK")
-                if isinstance(error, sqlite3.IntegrityError):
-                    raise StoreError(str(error)) from error
-                raise
+            _begin_write(self.db)
+        self._writing_started_at = started_at
+        try:
+            with _plainly():
+                try:
+                    yield
+                    self.db.execute("COMMIT")
+                except BaseException as error:
+                    if self.db.in_transaction:
+                        with suppress(sqlite3.Error):
+                            self.db.execute("ROLLBACK")
+                    if isinstance(error, sqlite3.IntegrityError):
+                        raise StoreError(str(error)) from error
+                    raise
+        finally:
+            self._writing_started_at = None
 
     def add_periods(self, category: str, periods: Iterable[tuple[int, str, int]]) -> None:
         """依序加入（期號、日期、實際結果）。每期的指紋都接著前一期的指紋算。"""
@@ -578,10 +624,13 @@ class Store:
             if self.clock_behind():
                 raise StoreError("電腦時間早於資料庫已記錄的時間，不能寫入事前固定")
             _check(target.category, target.period, groups)
+            made = self._writing_started_at
+            if made is None:
+                made = int(datetime.now(UTC).timestamp())
             self.db.execute(
                 "INSERT INTO ahead(version,period,basis,date,made,state,groups) "
-                "VALUES(?,?,?,?,unixepoch(),?,?)",
-                (version, target.period, target.basis, target.date, state, encode(groups)),
+                "VALUES(?,?,?,?,?,?,?)",
+                (version, target.period, target.basis, target.date, made, state, encode(groups)),
             )
         if alone:
             self.verify_ahead(target)

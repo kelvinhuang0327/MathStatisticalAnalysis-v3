@@ -20,6 +20,7 @@ NIGHTLY_REASONS = (
     (("空間不足",), "磁碟空間不足。"),
     (("備份失敗",), "備份沒有完成。"),
     (("另存失敗", "清理舊的另存備份失敗"), "另一份備份沒有存好；本機備份不受影響。"),
+    (("正在被其他程式使用",), "資料庫正在被其他程式使用，請等它結束後再試一次。"),
 )
 
 _SCRIPT = "on run argv\n display notification (item 2 of argv) with title (item 1 of argv)\nend run"

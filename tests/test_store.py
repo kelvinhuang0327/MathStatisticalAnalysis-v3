@@ -1,7 +1,10 @@
 import sqlite3
+import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -286,7 +289,7 @@ def test_only_periods_after_the_sealed_range_are_awaited(tmp_path: Path) -> None
 
 @pytest.mark.parametrize("had_ahead", [False, True])
 def test_an_older_file_only_gains_the_new_table(
-    store: Store, tmp_path: Path, had_ahead: bool
+    store: Store, tmp_path: Path, had_ahead: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "store"
     assert not outdated(path)
@@ -303,7 +306,16 @@ def test_an_older_file_only_gains_the_new_table(
     before = {table: rows(store, table) for table in ("period", "strategy", "version", "result")}
     store.close()
     assert outdated(path)
+    connect = sqlite3.connect
+    timeouts: list[float] = []
+
+    def tracked_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        timeouts.append(float(kwargs["timeout"]))
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(sm.sqlite3, "connect", tracked_connect)
     upgrade(path)
+    assert timeouts == [sm.WRITE_TIMEOUT_SECONDS]
     assert not outdated(path)
     again = Store(path)
     assert {table: rows(again, table) for table in before} == before
@@ -439,12 +451,94 @@ def test_fixed_only_counts_when_committed_before_the_cutoff(
     assert store.db.execute("SELECT verified FROM ahead").fetchall() == [(1,)]
 
 
-def test_a_busy_database_is_explained(store: Store, tmp_path: Path) -> None:
+def test_busy_write_waits_past_five_seconds_and_cutoff_without_blocking_reads(
+    store: Store, target: Awaited, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cutoff = closes_at(target.date)
+    moments = [cutoff - timedelta(seconds=10)]
+
+    class Fake(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:
+            return moments[0]
+
+    monkeypatch.setattr(sm, "datetime", Fake)
+    ready = threading.Event()
+    write_started = threading.Event()
+    verified: list[bool] = []
+    errors: list[Exception] = []
+    elapsed: list[float] = []
+
+    def hold_read_lock() -> None:
+        reader = sqlite3.connect(tmp_path / "store")
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM period").fetchone()
+        ready.set()
+        time.sleep(6)
+        moments[0] = cutoff + timedelta(seconds=1)
+        reader.close()
+
+    def write_ahead() -> None:
+        writer = Store(tmp_path / "store")
+        writer.db.create_function("unixepoch", 0, lambda: int(moments[0].timestamp()))
+        started = time.monotonic()
+        write_started.set()
+        try:
+            with writer.writing():
+                writer.add_ahead(1, target, State.COMPLETE, (A, B))
+            verified.append(writer.verify_ahead(target))
+        except Exception as error:
+            errors.append(error)
+        finally:
+            elapsed.append(time.monotonic() - started)
+            writer.close()
+
+    reader = threading.Thread(target=hold_read_lock)
+    reader.start()
+    assert ready.wait(timeout=2)
+    writer = threading.Thread(target=write_ahead)
+    writer.start()
+    assert write_started.wait(timeout=2)
+    time.sleep(0.2)
+    read_started = time.monotonic()
+    readonly = Store(tmp_path / "store", read_only=True)
+    try:
+        readonly.db.execute("SELECT count(*) FROM strategy").fetchone()
+    finally:
+        readonly.close()
+    read_elapsed = time.monotonic() - read_started
+    writer.join(timeout=7)
+    reader.join(timeout=2)
+    assert not writer.is_alive()
+    assert not reader.is_alive()
+    assert errors == []
+    assert elapsed[0] > 5
+    assert verified == [False]
+    assert read_elapsed < 1
+    assert store.db.execute("SELECT verified FROM ahead").fetchall() == [(0,)]
+
+
+def test_read_only_connection_keeps_five_second_timeout(store: Store, tmp_path: Path) -> None:
+    assert store.db.execute("PRAGMA busy_timeout").fetchone() == (sm.WRITE_TIMEOUT_SECONDS * 1000,)
+    readonly = Store(tmp_path / "store", read_only=True)
+    try:
+        assert readonly.db.execute("PRAGMA busy_timeout").fetchone() == (
+            sm.READ_TIMEOUT_SECONDS * 1000,
+        )
+    finally:
+        readonly.close()
+
+
+def test_a_busy_database_is_explained(
+    store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     reader = sqlite3.connect(tmp_path / "store")
     reader.execute("BEGIN")
     reader.execute("SELECT count(*) FROM period").fetchone()
-    store.db.execute("PRAGMA busy_timeout=50")
+    monkeypatch.setattr(sm, "WRITE_TIMEOUT_SECONDS", 0.05)
     with pytest.raises(StoreError, match="正在被其他程式使用"):
         store.add_strategy("T539", "blocked", 1)
+    assert not store.db.in_transaction
+    assert store.db.execute("SELECT count(*) FROM strategy WHERE name='blocked'").fetchone() == (0,)
     reader.close()
     store.add_strategy("T539", "blocked", 1)  # 放開之後可以照常寫
