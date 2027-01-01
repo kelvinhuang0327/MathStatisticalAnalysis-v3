@@ -342,6 +342,8 @@ class Intake:
 
     def update(self) -> Updated:
         """官方網站加上上傳資料夾。其中一個讀不到時，另一個照常。"""
+        if not self.database.is_file():
+            raise IntakeError("還沒有資料。請先從備份還原。")
         found: list[Found] = [item for item in self._found if item.source == MANUAL]
         problems: list[str] = []
         with places.working("backfill"):

@@ -418,6 +418,15 @@ def test_the_command_reports_what_needs_attention(
     assert "缺第" in capsys.readouterr().err
 
 
+def test_updating_without_a_database_says_how_to_get_one(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    places.DATABASE.unlink()
+    assert main(["run", "--update"]) == 1
+    assert capsys.readouterr().err == "還沒有資料。請先從備份還原。\n"
+    assert not places.DATABASE.exists()
+
+
 def test_incomplete_http_response_is_connection_failure() -> None:
     def fail(url: str) -> bytes:
         raise IncompleteRead(b'{"rt', 100)
