@@ -1,4 +1,4 @@
-"""連續多晚自動更新：含加開日、故障與隔晚接續，並驗證五項不變量。"""
+"""連續多天、每天三次的自動更新：含跨年、春節加開、故障與接續，並驗證五項不變量。"""
 
 import gzip
 import io
@@ -6,7 +6,13 @@ import json
 import re
 import shutil
 from collections.abc import Iterator
-from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
+from contextlib import (
+    AbstractContextManager,
+    closing,
+    contextmanager,
+    redirect_stderr,
+    redirect_stdout,
+)
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -111,6 +117,13 @@ def _night_env(
     def capture(command: list[str], **_: Any) -> None:
         notices.append((command[-2], command[-1]))
 
+    original = Store.__init__
+
+    def opened(self: Store, *args: Any, **kwargs: Any) -> None:
+        # 資料庫也用模擬的時間，日期才能固定；截止時間的檢查照常執行。
+        original(self, *args, **kwargs)
+        self.db.create_function("unixepoch", 0, lambda: int(clock.now(UTC).timestamp()))
+
     with monkeypatch.context() as patch:
         patch.setattr(places, "ROOT", root)
         patch.setattr(places, "MAIN", root)
@@ -124,6 +137,7 @@ def _night_env(
         patch.setattr(backup, "datetime", FakeDateTime)
         patch.setattr(upcoming, "datetime", FakeDateTime)
         patch.setattr(cli, "Intake", lambda: Intake(site))
+        patch.setattr(Store, "__init__", opened)
         patch.setenv("XPC_SERVICE_NAME", notify.NIGHTLY_SERVICE)
         patch.delenv("MSA_BACKUP_COPY", raising=False)
         patch.setattr(notify.subprocess, "run", capture)
@@ -172,8 +186,6 @@ def _assert_night_ok(
     before_res: dict[tuple[int, int], tuple[str, bytes]],
     before_sco: dict[tuple[int, int], tuple[str, int, int]],
     before_periods: dict[str, set[int]],
-    *,
-    expect_prefixed: bool = True,
 ) -> None:
     db_path = root / "data" / "msa.db"
     assert rc == 0, output
@@ -190,24 +202,21 @@ def _assert_night_ok(
             assert found is not None
             assert (found.fixed, found.waiting) == (found.strategies, 0)
         # 3c: 新一期存下的結果與事前固定的完全相同
-        if expect_prefixed:
-            for cat in CATEGORIES:
-                current = {
-                    int(p)
-                    for (p,) in store.db.execute(
-                        "SELECT period FROM period WHERE category=?", (cat,)
-                    )
-                }
-                for period in sorted(current - before_periods[cat]):
-                    rows = store.db.execute(
-                        f"SELECT {FIXED_AHEAD} FROM result r "
-                        "JOIN version v ON v.id=r.version "
-                        "JOIN strategy s ON s.id=v.strategy "
-                        "JOIN period p ON p.category=s.category AND p.period=r.period "
-                        "WHERE s.category=? AND r.period=? AND v.active=1",
-                        (cat, period),
-                    ).fetchall()
-                    assert rows and all(row[0] == 1 for row in rows)
+        for cat in CATEGORIES:
+            current = {
+                int(p)
+                for (p,) in store.db.execute("SELECT period FROM period WHERE category=?", (cat,))
+            }
+            for period in sorted(current - before_periods[cat]):
+                rows = store.db.execute(
+                    f"SELECT {FIXED_AHEAD} FROM result r "
+                    "JOIN version v ON v.id=r.version "
+                    "JOIN strategy s ON s.id=v.strategy "
+                    "JOIN period p ON p.category=s.category AND p.period=r.period "
+                    "WHERE s.category=? AND r.period=? AND v.active=1",
+                    (cat, period),
+                ).fetchall()
+                assert rows and all(row[0] == 1 for row in rows)
         # 3d: 以前的結果與成績不變；保留期與空窗期為 0
         after_res, after_sco, _ = _snapshot(db_path)
         for key, val in before_res.items():
@@ -236,14 +245,15 @@ def _assert_night_ok(
         restored.unlink(missing_ok=True)
 
 
-def test_twelve_nights_with_extra_draw_and_outage(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "start", [date(2026, 12, 28), date(2027, 2, 1)], ids=["new-year", "lunar-new-year"]
+)
+def test_twelve_days_with_extra_draws_and_outage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start: date
 ) -> None:
-    """連跑 12 晚：含春節式加開（B649 非平日、T539 週日）及 1 晚斷線後隔晚接續。"""
+    """連跑 12 天、每天 07:30、19:00、22:00：含加開，以及 1 次 22:00 斷線後隔天早上接續。"""
     (tmp_path / "data" / "upload").mkdir(parents=True)
     db_path = tmp_path / "data" / "msa.db"
-    # 以今天加 2 天作為模擬起點，確保 SQLite 的 unixepoch() 永遠早於模擬的截止時間。
-    start = date.today() + timedelta(days=2)
     history: dict[str, list[tuple[int, str, list[int]]]] = {}
     future: dict[str, list[tuple[int, str, list[int]]]] = {cat: [] for cat in CATEGORIES}
 
@@ -269,7 +279,7 @@ def test_twelve_nights_with_extra_draw_and_outage(
             store.activate(store.add_version(strategy, "v1", "code", {}))
     store.close()
 
-    # 產生 12 晚開獎：第 5～7 晚 B649 與 T539 同時加開（包含非平日），第 7 晚模擬斷線。
+    # 第 5～7 天 B649 與 T539 每天加開；第 7 天 22:00 斷線。
     last_info = {cat: (history[cat][-1][0], history[cat][-1][1]) for cat in CATEGORIES}
     for offset in range(12):
         day = start + timedelta(days=offset)
@@ -288,42 +298,38 @@ def test_twelve_nights_with_extra_draw_and_outage(
                 future[cat].append((period, day.isoformat(), _numbers(cat, 100 + offset)))
 
     site = _FakeSite(history, future)
-    # 第 0 晚先暖機並固定下一期
-    day0 = start - timedelta(days=1)
-    site.today = day0.isoformat()
-    with _night_env(
-        tmp_path,
-        _Clock(datetime(day0.year, day0.month, day0.day, 22, 0, tzinfo=TAIPEI)),
-        site,
-        monkeypatch,
-    ):
+
+    def at(day: date, hour: int, minute: int = 0) -> AbstractContextManager[list[tuple[str, str]]]:
+        # 當天的開獎結果 22:00 才看得到。
+        site.today = (day if hour == 22 else day - timedelta(days=1)).isoformat()
+        clock = _Clock(datetime(day.year, day.month, day.day, hour, minute, tzinfo=TAIPEI))
+        return _night_env(tmp_path, clock, site, monkeypatch)
+
+    with at(start - timedelta(days=1), 22):  # 先固定下一期
         rc, out = _run_update()
         assert rc == 0, out
 
+    folder = tmp_path / "data" / "backup"
+    added = 0
     for offset in range(12):
         day = start + timedelta(days=offset)
-        site.today = day.isoformat()
-        clock = _Clock(datetime(day.year, day.month, day.day, 22, 0, tzinfo=TAIPEI))
-        if offset == 6:
-            site.offline = True
-            with _night_env(tmp_path, clock, site, monkeypatch) as notices:
+        for hour, minute in ((7, 30), (19, 0), (22, 0)):
+            before = _snapshot(db_path)
+            content, backups = db_path.read_bytes(), backup.local_backups(folder)
+            site.offline = (offset, hour) == (6, 22)
+            with at(day, hour, minute) as notices:
                 rc, out = _run_update()
-            site.offline = False
-            assert rc == 1
-            assert "連不上官方網站" in out
-            assert notices and "連不上官方網站" in notices[0][1]
-            continue
-
-        before_res, before_sco, before_periods = _snapshot(db_path)
-        with _night_env(tmp_path, clock, site, monkeypatch) as notices:
-            rc, out = _run_update()
-            assert notices == []
-            _assert_night_ok(
-                tmp_path,
-                rc,
-                out,
-                before_res,
-                before_sco,
-                before_periods,
-                expect_prefixed=offset != 7,
-            )
+                if site.offline:
+                    assert rc == 1
+                    assert "連不上官方網站" in out
+                    assert notices and "連不上官方網站" in notices[0][1]
+                    continue
+                assert notices == []
+                _assert_night_ok(tmp_path, rc, out, *before)
+            periods = _snapshot(db_path)[2]
+            new = sum(len(periods[cat] - before[2][cat]) for cat in CATEGORIES)
+            added += new
+            if not new:  # 沒有新期次：資料庫不變，也不會多一份備份
+                assert db_path.read_bytes() == content
+                assert backup.local_backups(folder) == backups
+    assert added == sum(map(len, future.values()))
