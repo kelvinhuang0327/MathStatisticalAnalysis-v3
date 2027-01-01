@@ -470,9 +470,11 @@ def test_the_cutoff_passing_while_computing_is_reported(
     target, results = computed.ahead
     late = computed._replace(ahead=(target._replace(date="2026-01-01"), results))
     _, problems = core._write(store, late)
+    (guard,) = store.db.execute("SELECT max(max_wall) FROM clock_guard").fetchone()
     store.close()
     assert problems == [f"T539 第 {target.period} 期過了截止時間，沒有全部固定"]
     assert fixed() == []
+    assert guard is not None  # 已記住看過截止後的時間，往回調也不能補固定
 
 
 def test_a_correction_needs_new_groups_and_keeps_the_old_ones(home: Path) -> None:
