@@ -1,4 +1,4 @@
-"""下一期的組合：從資料庫讀取事前固定的組合，保留舊系統獨有組合的來源介面。"""
+"""下一期的組合：從資料庫讀取事前固定的組合。"""
 
 from collections.abc import Callable
 from datetime import UTC, datetime

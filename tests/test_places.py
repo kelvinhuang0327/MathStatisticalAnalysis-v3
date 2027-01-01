@@ -108,14 +108,14 @@ def test_only_two_modules_create_files() -> None:
     ] == []
 
 
-def test_nothing_depends_on_the_old_system_except_the_command() -> None:
+def test_nothing_depends_on_the_old_system() -> None:
     """legacy/ 切換後要能整個刪除。"""
     found = [
         path.name
         for path in sorted((ROOT / "src" / "msa").rglob("*.py"))
         if path.parent.name != "legacy" and "msa.legacy" in path.read_text(encoding="utf-8")
     ]
-    assert found in ([], ["cli.py"])
+    assert found == []
 
 
 @pytest.fixture

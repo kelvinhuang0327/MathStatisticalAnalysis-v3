@@ -140,22 +140,22 @@ test('預設深色，切換後會記住', async () => {
   expect(document.documentElement.dataset.theme).toBe('light')
 })
 
-test('沒有資料才說明首次轉入與還原，重新讀取時改顯示目前的錯誤', async () => {
+test('沒有資料才說明怎麼還原，重新讀取時改顯示目前的錯誤', async () => {
   const request = vi.fn()
     .mockResolvedValueOnce({
-      ok: false, status: 404, json: async () => ({ detail: '還沒有資料。請先更新期次。' }),
+      ok: false, status: 404, json: async () => ({ detail: '還沒有資料。請先從備份還原。' }),
     })
     .mockRejectedValue(new TypeError('offline'))
   vi.stubGlobal('fetch', request)
   const app = mount(App)
   await flushPromises()
   const alert = () => app.get('[role=alert]').text()
-  expect(alert()).toContain('請先更新期次')
+  expect(alert()).toContain('備份與還原')
   expect(alert()).toContain('從備份還原')
   await app.get('[role=alert] button').trigger('click')
   await flushPromises()
   expect(alert()).toContain('無法連線')
-  expect(alert()).not.toContain('轉入')
+  expect(alert()).not.toContain('還原')
   app.unmount()
 })
 

@@ -108,8 +108,6 @@ def test_levels_use_only_complete_750_period_strategies_and_rankable_ties_first(
             "zeta",
             None,
         )
-        assert first.expected is not None
-        assert first.baseline is not None
         assert first.expected == pytest.approx(120_000 / OUTCOMES["T539"])
         assert first.structure_gain == pytest.approx(first.expected - first.baseline)
         assert (second.groups, second.strategies, second.expected, second.note) == (

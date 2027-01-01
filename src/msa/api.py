@@ -134,11 +134,8 @@ def _backup_status(now: datetime) -> tuple[BackupStatus | None, bool]:
     """檔名的時間是台灣時間；讀取失敗不影響其餘狀態。"""
     try:
         folder = places.backup_folder()
-        found = []
-        vanished = False
         for _ in range(3):
-            found = []
-            vanished = False
+            found, vanished = [], False
             for path in folder.iterdir():
                 if not BACKUP_NAME.fullmatch(path.name):
                     continue
@@ -414,7 +411,7 @@ def create_app(
     def reading() -> Iterator[Store]:
         """每次請求各自開啟，只讀不寫。"""
         if not database.is_file():
-            raise HTTPException(404, "還沒有資料。請先更新期次。")
+            raise HTTPException(404, "還沒有資料。請先從備份還原。")
         try:
             store = Store(database, read_only=True)
         except (StoreError, sqlite3.Error) as error:

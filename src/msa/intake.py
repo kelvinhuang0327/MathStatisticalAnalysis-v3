@@ -233,7 +233,7 @@ def last_period(store: Store, category: str) -> tuple[int, str]:
         "SELECT period,date FROM period WHERE category=? ORDER BY period DESC LIMIT 1", (category,)
     ).fetchone()
     if not found:
-        raise IntakeError(f"{category} 還沒有任何期次。請先新增期次。")
+        raise IntakeError(f"{category} 還沒有任何期次。請先從備份還原。")
     return int(found[0]), str(found[1])
 
 

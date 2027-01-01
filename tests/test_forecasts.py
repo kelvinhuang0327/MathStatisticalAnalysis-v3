@@ -15,6 +15,7 @@ from msa.legacy.forecasts import ForecastError, latest
 from msa.periods import BOUNDARIES
 from msa.rules import rule_for
 from msa.store import State, Store
+from msa.wording import scan_text
 
 PERIOD = BOUNDARIES["B649"].gap_end + 6
 FIRST, OTHER = [1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12]
@@ -165,6 +166,7 @@ def test_next_page(client: TestClient, tmp_path: Path) -> None:
 
     response = client.get("/api/next?category=B649")
     assert response.status_code == 200
+    assert list(scan_text("/api/next", response.text)) == []
     body = response.json()
     assert {"legacy", "legacy_note"}.isdisjoint(body)
     assert (body["source"], body["period"], body["groups"], body["seen_until"]) == (
@@ -177,29 +179,6 @@ def test_next_page(client: TestClient, tmp_path: Path) -> None:
     assert pair["strategies"] == [{"code": "B-0001", "title": "test pair", "reason": None}]
 
     assert client.get("/api/next?category=B649&groups=99").status_code == 404
-
-
-def test_old_forecast_is_ignored_by_next_page(
-    client: TestClient, tmp_path: Path
-) -> None:  # fmt: skip
-    store = Store(tmp_path / "store")
-    outcome = pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)
-    store.add_periods("B649", [(PERIOD - 1, "2099-01-02", outcome)])
-    awaited = store.awaited("B649")
-    assert awaited is not None
-    version = store.add_version(
-        store.db.execute("SELECT id FROM strategy WHERE name='test_pair'").fetchone()[0],
-        "v1", "code", {},
-    )  # fmt: skip
-    store.activate(version)
-    store.add_ahead(version, awaited, State.COMPLETE, (pack("B649", OTHER), pack("B649", FIRST)))
-    store.close()
-
-    make(tmp_path / "old", awaited.period, schema_version="other")
-    response = client.get("/api/next?category=B649")
-    assert response.status_code == 200
-    assert {"legacy", "legacy_note"}.isdisjoint(response.json())
-    assert len(response.json()["proposals"]) == 1
 
 
 def test_status_page(
