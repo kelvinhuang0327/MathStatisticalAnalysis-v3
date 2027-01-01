@@ -473,3 +473,20 @@ raise SystemExit(cli.main(['run', '--update']))
     assert process.returncode == 130
     assert "期次更新已停止" in stderr and "Traceback" not in stderr
     assert stdout == ""
+
+
+def test_official_infinite_period_does_not_block_other_categories(home: Path) -> None:
+    source = site(B649=1, P638=1, T539=1)
+
+    def changed_format(url: str) -> bytes:
+        if "Lotto649Result?" in url:
+            return (
+                b'{"rtCode":0,"content":{"lotto649Res":[{"period":1e999,'
+                b'"lotteryDate":"2026-01-01","drawNumberSize":[1,2,3,4,5,6,7]}]}}'
+            )
+        return source(url)
+
+    updated = Intake(changed_format).update()
+    assert updated.added == {"P638": 1, "T539": 1}
+    assert len(updated.problems) == 1
+    assert "格式和以前不同" in updated.problems[0]

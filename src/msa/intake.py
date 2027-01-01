@@ -158,7 +158,7 @@ def _official_rows(category: str, key: str, body: bytes) -> list[Found]:
             day = str(row["lotteryDate"])[:10]
             rows.append(check(category, int(row["period"]), day, numbers[:size], second, OFFICIAL))
         return rows
-    except (KeyError, TypeError, ValueError) as error:
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
         raise IntakeError(f"官方網站的 {category} 資料格式和以前不同：{error}") from error
 
 
