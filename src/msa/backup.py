@@ -144,6 +144,7 @@ class RestoreResult(NamedTuple):
     tables: dict[str, int]
     timings: RestoreTimings
     existed: bool = False  # 正式資料庫本來就在，而且和備份內容相同
+    from_copy: bool = False  # 本機沒有備份，從另存的目的地下載
 
 
 def format_bytes(size: int) -> str:
@@ -173,9 +174,17 @@ def format_backup(result: BackupResult) -> str:
 
 
 def format_restore(result: RestoreResult) -> str:
-    return (
+    text = (
         f"還原完成：{format_bytes(result.size)}（來自 {result.source.name}），"
         f"已核對，用了 {format_seconds(result.timings.total)}"
+    )
+    if not result.from_copy:
+        return text
+    day, clock = result.source.name.split(".")[0].split("-")[1:]
+    made = f"{day[:4]}-{day[4:6]}-{day[6:]} {clock[:2]}:{clock[2:4]}"
+    return (
+        f"{text}\n本機沒有備份，這一份是從另存的地方下載的，備份時間 {made}。"
+        "請確認是不是最近一次的備份；在那之後事前固定的組合不在裡面，也不能補。"
     )
 
 
@@ -617,11 +626,13 @@ def restore(
     if (archive is None or not archive.is_file()) and not remote_destination:
         raise BackupError("找不到備份檔案，無法還原。")
 
+    from_copy = False
     with _work_dir(work) as folder:
         _clean_work(folder)
         restored_path = folder / "restored.db"
         try:
             if (archive is None or not archive.is_file()) and remote_destination:
+                from_copy = True
                 archive = _restore_remote_backup(
                     remote_destination, folder, time.monotonic() + RCLONE_TIMEOUT
                 )
@@ -650,4 +661,4 @@ def restore(
             _clean_work(folder)
 
     timings = RestoreTimings(t_decompress, t_quick, t_verify, t_publish, time.monotonic() - started)
-    return RestoreResult(archive, target, size, tables, timings)
+    return RestoreResult(archive, target, size, tables, timings, from_copy=from_copy)

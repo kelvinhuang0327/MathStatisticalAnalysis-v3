@@ -115,7 +115,7 @@
 
 還原前同樣會先解壓縮到 `work/backup/` 並完成核對，通過後才放到 `data/msa.db`。如果已經有 `data/msa.db`，一律拒絕且不提供強制覆蓋的選項。
 
-本機沒有備份而且已設定 `MSA_BACKUP_COPY` 時，還原會從 rclone 目的地下載最新一份到 `work/backup/`，再照相同步驟核對及還原。沒有設定時不需要安裝 rclone。
+本機沒有備份而且已設定 `MSA_BACKUP_COPY` 時，還原會從 rclone 目的地下載最新一份到 `work/backup/`，再照相同步驟核對及還原，並顯示那一份的備份時間，請確認是不是最近一次。沒有設定時不需要安裝 rclone。
 
 資料庫壞掉要還原時，把 `data/msa.db` 和它旁邊的 `msa.db-journal`、`msa.db-wal`、`msa.db-shm` 一起移到別的地方。只移走 `msa.db` 的話，SQLite 會把舊的日誌檔寫進還原好的資料庫，所以程式也會拒絕。
 

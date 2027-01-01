@@ -137,8 +137,14 @@ def official(
                 ) from error
             raise IntakeError("連不上官方網站。請確認網路，或改用上傳資料夾。") from error
         rows = _official_rows(category, key, body)
+        full = len(rows) == _PAGE_SIZE
+        if full and rows[0].period < rows[-1].period and max(row.period for row in rows) < after:
+            # 一直都是新的在前；反過來排時，新的期次在後面的頁，不能當成沒有新的。
+            raise IntakeError(
+                f"官方網站的 {category} 資料格式和以前不同：期次改成由舊到新排列，可能漏掉新的期次"
+            )
         found += rows
-        if len(rows) < _PAGE_SIZE or min(row.period for row in rows) <= after:
+        if not full or min(row.period for row in rows) <= after:
             return found
     raise IntakeError(f"官方網站的 {category} 資料太多頁，先停下來確認")
 
