@@ -10,7 +10,7 @@ import shutil
 import signal
 import threading
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import closing
@@ -25,7 +25,7 @@ from msa.groups import unpack
 from msa.periods import SEALED
 from msa.scoring import KnownShapes, score_periods
 from msa.store import SAME_BASIS, Awaited, Result, Score, State, Store, StoreError, decode
-from msa.strategies import LAYOUT, SOURCE_ORDER, Strategy, find, pick_all
+from msa.strategies import BEST_LAYOUT, LAYOUT, SOURCE_ORDER, Strategy, find, pick_all
 from msa.strategies.base import Draw, InsufficientHistory, NoGroups, Target
 from msa.strategies.catalog import ADDED
 
@@ -84,7 +84,7 @@ def register(store: Store, category: str) -> None:
         mother = store.db.execute(
             "SELECT v.id FROM version v JOIN strategy s ON s.id=v.strategy "
             "WHERE v.active=1 AND s.category=? AND s.name=?",
-            (category, name.removesuffix(LAYOUT)),
+            (category, name.removesuffix(BEST_LAYOUT).removesuffix(LAYOUT)),
         ).fetchone()
         with store.writing():
             strategy = store.add_strategy(category, name, find(category, name).groups)
@@ -196,7 +196,8 @@ def plan(store: Store, category: str) -> tuple[list[Piece], list[str]]:
         except KeyError:
             problems.append(f"{category} {member.name}：還沒有這個策略的程式")
             continue
-        families[member.name.removesuffix(LAYOUT).removesuffix(SOURCE_ORDER)].append(member)
+        root = member.name.removesuffix(BEST_LAYOUT).removesuffix(LAYOUT).removesuffix(SOURCE_ORDER)
+        families[root].append(member)
     pieces = []
     for members in families.values():
         periods = sorted(frozenset().union(*(member.missing for member in members)))
@@ -398,7 +399,7 @@ def _run(
     return progress
 
 
-def _computed(pieces: Sequence[Piece], stop: threading.Event) -> Iterator[Computed]:
+def _computed(pieces: Sequence[Piece], stop: threading.Event) -> Generator[Computed]:
     """用多個程序計算，算好一份就交回一份。
 
     程序算久了記憶體會變多，所以每批換一組新的。不用 max_tasks_per_child：

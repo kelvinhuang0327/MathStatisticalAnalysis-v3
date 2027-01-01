@@ -23,6 +23,7 @@ from msa.strategies.methods import Layout, Method, SourceOrder
 
 LAYOUT = "_layout"
 SOURCE_ORDER = "__source_order_v1"
+BEST_LAYOUT = "__best_layout_v1"
 
 _BROKEN = (MemoryError, ImportError, OSError)
 """電腦或程式本身的問題，不是策略的結果。直接停下來，不能當成策略失敗。"""
@@ -130,6 +131,11 @@ def find(category: str, name: str) -> Strategy:
 def _method(category: str, name: str) -> Method:
     if (method := ENTRIES[category].get(name)) is not None:
         return method
+    if name.endswith(BEST_LAYOUT):
+        parent = name.removesuffix(BEST_LAYOUT)
+        if parent not in PRESERVE_NUMBERS:
+            raise KeyError(f"{category} 沒有這個策略：{name}")
+        return Layout(_method(category, parent))
     if name.endswith(LAYOUT):
         parent = name.removesuffix(LAYOUT)
         keep = parent.removesuffix(SOURCE_ORDER) in KEEP_IF_EQUAL

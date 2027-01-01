@@ -1,8 +1,10 @@
+from pathlib import Path
+
 import pytest
 
 from msa.naming import about, method, title
-from msa.strategies import LAYOUT, find
-from msa.strategies.catalog import ENTRIES
+from msa.strategies import BEST_LAYOUT, LAYOUT, find
+from msa.strategies.catalog import ADDED, ENTRIES
 from msa.wording import scan_text
 
 
@@ -55,3 +57,32 @@ def test_every_registered_strategy_has_its_own_readable_name() -> None:
             assert seen.setdefault(key, name) == name, (seen[key], name, shown)
             text = shown + (about(category, name) or "")
             assert len(shown) <= 20 and not list(scan_text("", text))
+
+
+def test_best_layout_names_keep_the_mothers_chinese_name_and_explain_the_layout() -> None:
+    seen: dict[tuple[str, int, str], str] = {}
+    names = [
+        (category, name)
+        for category, entries in ADDED.items()
+        for name in entries
+        if name.endswith(BEST_LAYOUT)
+    ]
+    assert len(names) == 8
+    for category, name in names:
+        parent = name.removesuffix(BEST_LAYOUT)
+        shown = title(category, name)
+        description = about(category, name)
+        assert shown == title(category, parent) + "（最佳排法版）"
+        assert description and "沿用母策略的號碼偏好" in description
+        assert "改用已知最好的排法" in description
+        if category == "P638":
+            assert "第二區也一併重排" in description
+        key = (category, find(category, name).groups, shown)
+        assert seen.setdefault(key, name) == name
+
+
+def test_readme_explains_the_best_layout_suffix() -> None:
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    text = readme.read_text(encoding="utf-8")
+    assert "`__best_layout_v1`" in text
+    assert "P638 也會重排第二區" in text

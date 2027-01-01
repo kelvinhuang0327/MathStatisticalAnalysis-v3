@@ -16,7 +16,7 @@ import pytest
 
 from msa.chance import exact_ways
 from msa.groups import SHAPES, is_valid, pack, unpack
-from msa.strategies import LAYOUT, Strategy, find, pick_all, pick_selection
+from msa.strategies import BEST_LAYOUT, LAYOUT, Strategy, find, pick_all, pick_selection
 from msa.strategies.b649 import switch_r9
 from msa.strategies.b649.stream_consensus import MEMBER_NAMES, StreamConsensus
 from msa.strategies.base import (
@@ -29,7 +29,7 @@ from msa.strategies.base import (
     StrategyError,
     Target,
 )
-from msa.strategies.catalog import ADDED, ENTRIES
+from msa.strategies.catalog import ADDED, ENTRIES, PRESERVE_NUMBERS
 from msa.strategies.layouts import (
     best_layouts,
     fixed_layout,
@@ -38,7 +38,7 @@ from msa.strategies.layouts import (
     preserve_source_numbers,
     preserved_layout,
 )
-from msa.strategies.lookahead import no_rank_reason
+from msa.strategies.lookahead import FUTURE, no_rank_reason
 from msa.strategies.methods import (
     Adapter,
     Fixed,
@@ -398,7 +398,86 @@ def test_added_strategies_can_be_computed() -> None:
         assert list(names) == sorted(set(names))
         for name in names:
             assert find(category, name).groups > 0
-            assert find(category, name.removesuffix(LAYOUT)).groups > 0
+            parent = name.removesuffix(BEST_LAYOUT).removesuffix(LAYOUT)
+            assert find(category, parent).groups > 0
+
+
+BEST_LAYOUT_PARENTS = (
+    ("P638", "lag_reversion_2bet__source_parity_v1"),
+    ("P638", "power_apriori_2bet__source_parity_v1"),
+    ("P638", "power_biglotto_mwsc_3bet__source_parity_v1"),
+    ("P638", "power_fourier_rhythm_2bet__source_parity_v1"),
+    ("P638", "power_lead_lag_2bet__source_parity_v1"),
+    ("P638", "power_momentum_2bet__source_parity_v1"),
+    ("P638", "power_orthogonal_5bet__source_parity_v1"),
+    ("T539", "t539_biglotto_mwsc_3bet__source_parity_v1"),
+)
+
+
+@pytest.mark.parametrize(("category", "parent_name"), BEST_LAYOUT_PARENTS)
+def test_best_layout_version_uses_the_parent_numbers_and_known_best_layout(
+    monkeypatch: pytest.MonkeyPatch, category: str, parent_name: str
+) -> None:
+    def fake_pick(
+        self: Formula, category: str, history: tuple[Draw, ...], target: Target
+    ) -> tuple[Numbers, ...]:
+        shape = SHAPES[category]
+        return tuple(
+            tuple((index * shape.size + offset) % shape.pool + 1 for offset in range(shape.size))
+            + ((4,) if shape.second_pool else ())
+            for index in range(self.groups)
+        )
+
+    monkeypatch.setattr(Formula, "pick", fake_pick)
+    parent = find(category, parent_name)
+    best = find(category, parent_name + BEST_LAYOUT)
+    rows = draws(category, 230)
+    target = Target(rows[-1].draw, rows[-1].date)
+    parent_codes = parent.pick(rows[:-1], target)
+    original = tuple(
+        numbers + ((second,) if second is not None else ())
+        for code in parent_codes
+        for numbers, second in [unpack(code)]
+    )
+    arranged = best.pick(rows[:-1], target)
+    shape = SHAPES[category]
+    rule = {"P638": "P638-1", "T539": "T539-1"}[category]
+    expected = on_best_layout(category, original)
+    assert arranged == tuple(
+        pack(category, group[: shape.size], group[shape.size] if shape.second_pool else None)
+        for group in expected
+    )
+    assert exact_ways(rule, arranged) == exact_ways(
+        rule,
+        [
+            pack(category, group[: shape.size], group[shape.size] if shape.second_pool else None)
+            for group in best_layouts(category)[len(arranged)]
+        ],
+    )
+    if category == "P638":
+        assert len({unpack(code)[1] for code in parent_codes}) == 1
+        assert len({unpack(code)[1] for code in arranged}) > 1
+
+
+def test_best_layout_suffix_is_limited_to_preserve_numbers() -> None:
+    assert {
+        name.removesuffix(BEST_LAYOUT)
+        for names in ADDED.values()
+        for name in names
+        if name.endswith(BEST_LAYOUT)
+    } == PRESERVE_NUMBERS
+    with pytest.raises(KeyError, match="沒有這個策略"):
+        find("T539", "t539_biglotto_smart_2bet" + BEST_LAYOUT)
+
+
+def test_best_layout_versions_inherit_the_mothers_no_rank_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parent = "power_apriori_2bet__source_parity_v1"
+    monkeypatch.setitem(FUTURE["P638"], parent, "由測試指定的較晚參數")
+    assert no_rank_reason("P638", parent + BEST_LAYOUT) == (
+        "參數用到未來資料：由測試指定的較晚參數"
+    )
 
 
 STREAM_CONSENSUS = "b649_11_stream_equal_weight_number_consensus_v1"
@@ -676,6 +755,7 @@ def test_strategies_running_a_listed_program_are_listed() -> None:
     listed = {id(_load(path)) for path in LISTED}
     names = {(c, n) for table in (ENTRIES, ADDED) for c, found in table.items() for n in found}
     names |= {(c, name + LAYOUT) for c, name in names if not name.endswith(LAYOUT)}
+    names |= {(c, name + BEST_LAYOUT) for c, name in names if name in PRESERVE_NUMBERS}
     using = {key for key in names if _programs(*key) & listed}
     allowed = {("B649", name) for name in SHARED_ENTRANCE} | {DECIDED_IN_TIME}
     allowed |= {(c, name + LAYOUT) for c, name in allowed}

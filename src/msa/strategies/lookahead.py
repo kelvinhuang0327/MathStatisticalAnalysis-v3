@@ -6,7 +6,7 @@
 """
 
 from msa.naming import title
-from msa.strategies import LAYOUT, SOURCE_ORDER
+from msa.strategies import BEST_LAYOUT, LAYOUT, SOURCE_ORDER
 
 _ELITE = "根據較晚的回測成績選出六種期數設定。查核細節：沒有記錄具體依據期號"
 _SAME_AS_ELITE = f"沿用 elite7 的設定。{_ELITE}"
@@ -68,7 +68,7 @@ USES: dict[str, dict[str, tuple[str, ...]]] = {
 
 def no_rank_reason(category: str, name: str) -> str | None:
     """不能有名次的原因；空的代表可以排名。"""
-    name = name.removesuffix(LAYOUT).removesuffix(SOURCE_ORDER)
+    name = name.removesuffix(BEST_LAYOUT).removesuffix(LAYOUT).removesuffix(SOURCE_ORDER)
     if why := LATE_SELECTION[category].get(name):
         return f"策略名單太晚定案，沒有當時的選取依據。查核細節：{why}"
     if why := FUTURE[category].get(name):

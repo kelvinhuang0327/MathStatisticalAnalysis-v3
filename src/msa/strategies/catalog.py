@@ -1,6 +1,6 @@
 """策略登記表：每個基本策略的名稱與執行方式。新增策略就在這裡加一行。
 
-- 名稱沿用舊系統。結構版（_layout）與期序修正版（__source_order_v1）不用另外登記，由名稱結尾決定。
+- 名稱沿用舊系統。結構版（_layout）、期序修正版（__source_order_v1）與最佳排法版（__best_layout_v1）由名稱結尾決定；最後一種只適用於 PRESERVE_NUMBERS。
 - 這裡只說明「怎麼算」。哪些策略啟用中，以資料庫為準；新增的策略另外列在 ADDED。
 """
 
@@ -1340,8 +1340,10 @@ ADDED: dict[str, tuple[str, ...]] = {
     ),
     "P638": (
         "lag_reversion_2bet__source_parity_v1",
+        "lag_reversion_2bet__source_parity_v1__best_layout_v1",
         "lag_reversion_2bet__source_parity_v1_layout",
         "power_apriori_2bet__source_parity_v1",
+        "power_apriori_2bet__source_parity_v1__best_layout_v1",
         "power_apriori_2bet__source_parity_v1_layout",
         "power_biglotto_asm_3bet__source_v1",
         "power_biglotto_asm_3bet__source_v1_layout",
@@ -1375,6 +1377,7 @@ ADDED: dict[str, tuple[str, ...]] = {
         "power_biglotto_moderate_rank_1bet",
         "power_biglotto_mwsc_3bet",
         "power_biglotto_mwsc_3bet__source_parity_v1",
+        "power_biglotto_mwsc_3bet__source_parity_v1__best_layout_v1",
         "power_biglotto_mwsc_3bet__source_parity_v1_layout",
         "power_biglotto_optimized_ensemble_1bet",
         "power_biglotto_p0_echo_2bet",
@@ -1402,12 +1405,16 @@ ADDED: dict[str, tuple[str, ...]] = {
         "power_biglotto_zone_momentum_1bet",
         "power_biglotto_zone_split_3bet",
         "power_fourier_rhythm_2bet__source_parity_v1",
+        "power_fourier_rhythm_2bet__source_parity_v1__best_layout_v1",
         "power_fourier_rhythm_2bet__source_parity_v1_layout",
         "power_lead_lag_2bet__source_parity_v1",
+        "power_lead_lag_2bet__source_parity_v1__best_layout_v1",
         "power_lead_lag_2bet__source_parity_v1_layout",
         "power_momentum_2bet__source_parity_v1",
+        "power_momentum_2bet__source_parity_v1__best_layout_v1",
         "power_momentum_2bet__source_parity_v1_layout",
         "power_orthogonal_5bet__source_parity_v1",
+        "power_orthogonal_5bet__source_parity_v1__best_layout_v1",
         "power_orthogonal_5bet__source_parity_v1_layout",
         "research_power_fixed_best_known_layout_k11_flr2",
         "research_power_fixed_best_known_layout_k11_r2",
@@ -1471,6 +1478,7 @@ ADDED: dict[str, tuple[str, ...]] = {
         "t539_biglotto_hpsb_1bet_sourcefix",
         "t539_biglotto_hpsb_1bet_sourcefix_layout",
         "t539_biglotto_mwsc_3bet__source_parity_v1",
+        "t539_biglotto_mwsc_3bet__source_parity_v1__best_layout_v1",
         "t539_biglotto_mwsc_3bet__source_parity_v1_layout",
         "t539_biglotto_random_core_satellite_3bet_layout",
         "t539_biglotto_random_zone_split_3bet_layout",
