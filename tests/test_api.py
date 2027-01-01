@@ -908,4 +908,5 @@ def test_status_api_does_not_expose_copy_destination(tmp_path: Path, database: P
 
     assert response.status_code == 200, response.text
     assert response.json()["nightly"]["copy_result"] == "另存失敗"
+    assert response.json()["nightly"]["copy_result_at"] == "2027-01-01T07:31:00+08:00"
     assert "fake-copy-destination" not in response.text
