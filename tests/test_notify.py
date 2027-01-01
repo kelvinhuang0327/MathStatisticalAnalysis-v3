@@ -17,6 +17,11 @@ from msa import api, cli, notify
         ),
         ("連不上官方網站", 1, "連不上官方網站，請確認網路。"),
         (
+            "資料庫正在被其他程式使用，請等它結束後再試一次。",
+            1,
+            "資料庫正在被其他程式使用，請等它結束後再試一次。",
+        ),
+        (
             "T539 第 116000005 期過了截止時間，沒有全部固定",
             1,
             "有期次過了截止時間，沒有全部事前固定。",
@@ -173,6 +178,12 @@ def test_notification_arguments_keep_quotes_and_newlines_out_of_script() -> None
 
 def test_api_and_notification_share_the_status_reason_mapping() -> None:
     assert api.NIGHTLY_REASONS is notify.NIGHTLY_REASONS
+
+
+def test_database_busy_reason_keeps_existing_priority() -> None:
+    busy = "資料庫正在被其他程式使用，請等它結束後再試一次。"
+    assert notify.nightly_reason(busy) == busy
+    assert notify.nightly_reason(f"備份失敗；{busy}") == "備份沒有完成。"
 
 
 def test_nonzero_osascript_result_is_ignored() -> None:
