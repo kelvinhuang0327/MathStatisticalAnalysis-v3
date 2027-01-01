@@ -76,6 +76,9 @@ const DETAIL: StrategyPage = {
   about: '依近期次數取前六號。',
 }
 
+const CHANCE_NOTE =
+  '就算所有策略都沒有預測能力，平均每 20 張排行也約有 1 張會出現這個標示，所以單看標示不能證明策略有效。'
+
 const RECORDS = {
   records: [
     {
@@ -163,6 +166,19 @@ test('排行重點先顯示期望達標率與兩種增益，完整欄位可展�
   expect(app.get('table.ranking thead').text()).toContain('期望達標率')
   expect(app.get('table.ranking thead').text()).toContain('結構增益')
   expect(app.get('table.ranking tbody tr').text()).toContain('▼−1.00')
+})
+
+test('排行與策略詳情都說明標示可能只靠運氣出現', async () => {
+  await start()
+  const rankingNote = app.get('.gain-explainer').text()
+  expect(rankingNote).toContain(CHANCE_NOTE)
+  expect(rankingNote.split(CHANCE_NOTE)).toHaveLength(2)
+
+  await app.get('table.ranking tbody button').trigger('click')
+  await flushPromises()
+  const detailNote = app.get('dialog .gain-explainer').text()
+  expect(detailNote).toContain(CHANCE_NOTE)
+  expect(detailNote.split(CHANCE_NOTE)).toHaveLength(2)
 })
 
 test('只標示平均不同組合少於名目組數 95% 的策略', async () => {
@@ -279,7 +295,7 @@ test('沒有低於 5% 的已知機率時說明未知值，不保證固定比例'
   expect(app.text()).toContain('有策略缺少修正後運氣機率，無法判斷是否超過運氣範圍')
   expect(app.text()).toContain('± 表示隨機基準附近的約略浮動')
   expect(app.text()).toContain('低於 5% 才標示「超過運氣範圍」')
-  expect(app.text()).not.toContain('每 20 張排行')
+  expect(app.text()).toContain('平均每 20 張排行也約有 1 張')
   expect(app.findAll('.beyond-luck')).toHaveLength(0)
   expect(app.get('.table-help').text()).toContain('先按上方按鈕展開詳細欄位，再左右滑動')
   expect(app.get('.actions').element.compareDocumentPosition(app.get('.ranking-scroll').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
