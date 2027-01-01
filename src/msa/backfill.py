@@ -102,8 +102,8 @@ def missing(store: Store, category: str) -> int:
         (category, len(unregistered(store, category))),
     ).fetchone()
     (stored,) = store.db.execute(
-        "SELECT count(r.period) FROM strategy s JOIN version v ON v.strategy=s.id"
-        " JOIN result r ON r.version=v.id WHERE v.active=1 AND s.category=?",
+        "SELECT coalesce(sum((SELECT count(*) FROM result r WHERE r.version=v.id)),0)"
+        " FROM strategy s JOIN version v ON v.strategy=s.id WHERE v.active=1 AND s.category=?",
         (category,),
     ).fetchone()
     return int(expected - stored)

@@ -4,11 +4,13 @@ import re
 import shutil
 import sqlite3
 import stat
+import threading
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -58,7 +60,7 @@ from msa.notify import NIGHTLY_REASONS as NIGHTLY_REASONS
 from msa.notify import nightly_reason
 from msa.periods import Phase, following
 from msa.places import DATABASE, WORK, work_states
-from msa.ranking import RankingError, Row, Window, measure, rank
+from msa.ranking import Ranking, RankingError, Row, Window, measure, rank
 from msa.store import FIXED_AHEAD, Store, StoreError
 
 WINDOWS = {
@@ -74,6 +76,58 @@ BACKUP_NAME = re.compile(r"msa-[0-9]{8}-[0-9]{6}\.db\.gz\Z")
 NIGHTLY_MARK = re.compile(r"^== ([0-9-]{10} [0-9:]{8}) (?:開始|結束代碼 ([0-9]+))$", re.MULTILINE)
 NIGHTLY_TAIL = 64 * 1024
 NIGHTLY_OVERDUE = timedelta(hours=26)
+
+
+class _DatabaseCache:
+    """用獨立連線偵測其他連線的提交；只保留有限數量的資料庫結果。"""
+
+    def __init__(self, path: Path, limit: int = 64) -> None:
+        self.path = path
+        self.limit = limit
+        self.lock = threading.RLock()
+        self.connection: sqlite3.Connection | None = None
+        self.identity: tuple[int, int] | None = None
+        self.version: int | None = None
+        self.items: OrderedDict[tuple[object, ...], object] = OrderedDict()
+
+    def close(self) -> None:
+        with self.lock:
+            if self.connection is not None:
+                self.connection.close()
+            self.connection = None
+            self.identity = None
+            self.version = None
+            self.items.clear()
+
+    def _refresh(self) -> tuple[tuple[int, int], int]:
+        info = self.path.stat()
+        identity = (info.st_dev, info.st_ino)
+        if self.connection is None or identity != self.identity:
+            self.close()
+            self.connection = sqlite3.connect(
+                f"{self.path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False
+            )
+            self.identity = identity
+        (version,) = self.connection.execute("PRAGMA data_version").fetchone()
+        if version != self.version:
+            self.items.clear()
+            self.version = version
+        return identity, version
+
+    def get[T](self, key: tuple[object, ...], calculate: Callable[[], T]) -> T:
+        with self.lock:
+            before = self._refresh()
+            if key in self.items:
+                self.items.move_to_end(key)
+                return cast(T, self.items[key])
+            value = calculate()
+            # 計算期間如果有其他連線提交，不要把舊結果放進新版快取。
+            if self._refresh() == before:
+                self.items[key] = value
+                self.items.move_to_end(key)
+                if len(self.items) > self.limit:
+                    self.items.popitem(last=False)
+            return value
 
 
 def _backup_status(now: datetime) -> tuple[BackupStatus | None, bool]:
@@ -189,10 +243,14 @@ def _measured(category: str, row: Row) -> Measured:
     return Measured.model_validate(row._asdict() | {"title": title(category, row.name)})
 
 
-def _windows(store: Store, strategy: details.Strategy) -> Iterator[WindowResult]:
+def _windows(
+    store: Store,
+    strategy: details.Strategy,
+    ranking_of: Callable[[Store, str, int, Window], Ranking] = rank,
+) -> Iterator[WindowResult]:
     for key, window in WINDOWS.items():
         try:
-            ranking = rank(store, strategy.category, strategy.groups, window)
+            ranking = ranking_of(store, strategy.category, strategy.groups, window)
         except RankingError:
             continue  # 期次還不夠這個期間
         row = next(row for row in ranking.rows if row.code == strategy.code)
@@ -240,19 +298,28 @@ def _proposed(entry: upcoming.Entry) -> ProposedGroups:
     )
 
 
-def _category_status(store: Store, category: str) -> CategoryStatus:
+def _category_counts(
+    store: Store, category: str
+) -> tuple[int, int | None, str | None, int, int, int]:
     periods, last, day = store.db.execute(
         "SELECT count(*),max(period),max(date) FROM period WHERE category=?", (category,)
     ).fetchone()
     strategies, scored = store.db.execute(
-        "SELECT count(DISTINCT v.id),count(c.period) FROM strategy s JOIN version v "
-        "ON v.strategy=s.id LEFT JOIN score c ON c.version=v.id WHERE v.active=1 AND s.category=?",
+        "SELECT count(*),coalesce(sum((SELECT count(*) FROM score c WHERE c.version=v.id)),0) "
+        "FROM strategy s JOIN version v ON v.strategy=s.id WHERE v.active=1 AND s.category=?",
         (category,),
     ).fetchone()
+    return periods, last, day, strategies, scored, missing(store, category)
+
+
+def _category_status(
+    store: Store, category: str, counts: tuple[int, int | None, str | None, int, int, int]
+) -> CategoryStatus:
+    periods, last, day, strategies, scored, absent = counts
     fixed = ahead(store, category)
     return CategoryStatus(
         category=category, periods=periods, last=last, last_date=day,
-        strategies=strategies, scored=scored, missing=missing(store, category),
+        strategies=strategies, scored=scored, missing=absent,
         next_period=following(category, last, day)[0] if last else None,
         ahead=fixed.fixed if fixed else 0, waiting=fixed.waiting if fixed else 0,
     )  # fmt: skip
@@ -310,11 +377,13 @@ def create_app(
 ) -> FastAPI:
     working = runner or Runner()
     incoming = intake if intake is not None else Intake(database=database)
+    cache = _DatabaseCache(database)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         yield
         working.close()
+        cache.close()
 
     app = FastAPI(
         title="MSA",
@@ -353,6 +422,11 @@ def create_app(
         finally:
             store.close()
 
+    def ranking_of(store: Store, category: str, groups: int, window: Window) -> Ranking:
+        return cache.get(
+            ("rank", category, groups, window), lambda: rank(store, category, groups, window)
+        )
+
     @app.get("/api/health")
     def health() -> Health:
         return Health(version=__version__, categories=list(CATEGORIES))
@@ -384,7 +458,7 @@ def create_app(
             raise HTTPException(404, "沒有這個類別或期間")
         with reading() as store:
             try:
-                found = rank(store, category, groups, WINDOWS[window])
+                found = ranking_of(store, category, groups, WINDOWS[window])
             except RankingError as error:
                 raise HTTPException(409, str(error)) from error
         if not found.rows:
@@ -409,7 +483,7 @@ def create_app(
             raise HTTPException(404, "沒有這個類別")
         with reading() as store:
             try:
-                found = upcoming.levels(store, category)
+                found = cache.get(("levels", category), lambda: upcoming.levels(store, category))
             except RankingError as error:
                 raise HTTPException(409, str(error)) from error
         return LevelsPage(
@@ -433,28 +507,32 @@ def create_app(
     @app.get("/api/strategies/{code}")
     def strategy(code: str) -> StrategyPage:
         with reading() as store:
-            try:
-                found = details.find(store, code)
-            except details.DetailError as error:
-                raise HTTPException(404, str(error)) from error
-            windows = list(_windows(store, found))
-            return StrategyPage(
-                code=found.code,
-                title=title(found.category, found.name),
-                about=about(found.category, found.name),
-                category=found.category,
-                groups=found.groups,
-                windows=windows,
-                curve=[
-                    CurvePoint.model_validate(point._asdict())
-                    for point in details.curve(store, found)
-                ],
-                segments=[
-                    SegmentInfo.model_validate(segment._asdict())
-                    for segment in details.segments(store, found)
-                ],
-                related=_related(store, found, windows),
-            )
+
+            def calculate() -> StrategyPage:
+                try:
+                    found = details.find(store, code)
+                except details.DetailError as error:
+                    raise HTTPException(404, str(error)) from error
+                windows = list(_windows(store, found, ranking_of))
+                return StrategyPage(
+                    code=found.code,
+                    title=title(found.category, found.name),
+                    about=about(found.category, found.name),
+                    category=found.category,
+                    groups=found.groups,
+                    windows=windows,
+                    curve=[
+                        CurvePoint.model_validate(point._asdict())
+                        for point in details.curve(store, found)
+                    ],
+                    segments=[
+                        SegmentInfo.model_validate(segment._asdict())
+                        for segment in details.segments(store, found)
+                    ],
+                    related=_related(store, found, windows),
+                )
+
+            return cache.get(("strategy", code), calculate)
 
     @app.get("/api/strategies/{code}/periods")
     def records(code: str, before: Annotated[int | None, Query()] = None) -> RecordsPage:
@@ -509,8 +587,23 @@ def create_app(
     @app.get("/api/status")
     def status() -> SystemStatus:
         with reading() as store:
-            categories = [_category_status(store, category) for category in CATEGORIES]
-            tracking = [_tracking(store, category) for category in CATEGORIES]
+            categories = [
+                _category_status(
+                    store,
+                    category,
+                    cache.get(
+                        ("counts", category),
+                        lambda category=category: _category_counts(store, category),
+                    ),
+                )
+                for category in CATEGORIES
+            ]
+            tracking = [
+                cache.get(
+                    ("tracking", category), lambda category=category: _tracking(store, category)
+                )
+                for category in CATEGORIES
+            ]
         file = database.stat()
         now = datetime.now(TAIWAN)
         backup, backup_unavailable = _backup_status(now)
