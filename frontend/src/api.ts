@@ -172,7 +172,16 @@ export interface SystemStatus {
   backup: { time: string; size: number; overdue: boolean; count: number; oldest: string } | null
   backup_unavailable: boolean
   parallel_day: number
-  nightly: { result: string; at: string | null; reason: string; overdue: boolean; copy_result: string }
+  nightly: {
+    result: string
+    at: string | null
+    reason: string
+    overdue: boolean
+    copy_result: string
+    copy_result_at: string | null
+    copy_last_success_at: string | null
+    copy_overdue: boolean
+  }
   tracking: {
     category: string
     periods: number

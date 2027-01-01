@@ -259,6 +259,9 @@ class NightlyStatus(BaseModel):
     reason: str
     overdue: bool  # 超過 26 小時沒有更新
     copy_result: str = "沒有另存"
+    copy_result_at: datetime | None = None
+    copy_last_success_at: datetime | None = None
+    copy_overdue: bool = False
 
 
 class TrackingStatus(BaseModel):

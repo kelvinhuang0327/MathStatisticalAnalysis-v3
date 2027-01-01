@@ -186,13 +186,20 @@ onUnmounted(() => window.clearTimeout(timer))
       <dt>最近一次備份</dt>
       <dd v-if="data.backup_unavailable">無法讀取備份資料夾</dd>
       <dd v-else-if="data.backup">
-        {{ moment(data.backup.time) }}，{{ size(data.backup.size) }}，共 {{ data.backup.count }} 份
-        ，最早 {{ moment(data.backup.oldest) }}
+        {{ moment(data.backup.time) }}，{{ size(data.backup.size) }}，共 {{ data.backup.count }} 份，最早
+        {{ moment(data.backup.oldest) }}
         <span v-if="data.backup.overdue" class="problem-text">▼ 備份已超過 2 天</span>
       </dd>
       <dd v-else>還沒有備份（共 0 份）</dd>
       <dt v-if="data.nightly">另存</dt>
-      <dd v-if="data.nightly">{{ data.nightly.copy_result }}</dd>
+      <dd v-if="data.nightly">
+        {{ data.nightly.copy_result }}<template v-if="data.nightly.copy_result_at"
+          >，{{ moment(data.nightly.copy_result_at) }}</template
+        ><template v-if="data.nightly.copy_result === '另存失敗' && data.nightly.copy_last_success_at"
+          >；最近一次成功：{{ moment(data.nightly.copy_last_success_at) }}</template
+        >
+        <span v-if="data.nightly.copy_overdue" class="problem-text">▼ 另存已超過 2 天</span>
+      </dd>
       <dt>新舊並行</dt>
       <dd v-if="data.parallel_day > 14">已滿 14 天，可以執行比對</dd>
       <dd v-else-if="data.parallel_day > 0">第 {{ data.parallel_day }} 天，共 14 天</dd>
