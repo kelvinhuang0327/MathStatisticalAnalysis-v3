@@ -2,6 +2,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
+from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -516,6 +517,59 @@ def test_busy_write_waits_past_five_seconds_and_cutoff_without_blocking_reads(
     assert verified == [False]
     assert read_elapsed < 1
     assert store.db.execute("SELECT verified FROM ahead").fetchall() == [(0,)]
+
+
+def test_overlapping_readers_cannot_starve_a_write(
+    store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sm, "WRITE_TIMEOUT_SECONDS", 5)
+    done = threading.Event()
+    reads: list[float] = []
+    errors: list[Exception] = []
+
+    def keep_reading(delay: float) -> None:
+        time.sleep(delay)
+        while not done.is_set():
+            started = time.monotonic()
+            try:
+                with closing(sqlite3.connect(tmp_path / "store", timeout=5)) as reader:
+                    reader.execute("BEGIN")
+                    reader.execute("SELECT count(*) FROM period").fetchone()
+                    reads.append(time.monotonic() - started)
+                    time.sleep(0.3)
+            except sqlite3.Error as error:
+                errors.append(error)
+
+    readers = [threading.Thread(target=keep_reading, args=(n * 0.1,)) for n in range(3)]
+    for reader in readers:
+        reader.start()
+    try:
+        time.sleep(0.5)
+        store.add_strategy("T539", "between readers", 1)
+    finally:
+        done.set()
+        for reader in readers:
+            reader.join(timeout=10)
+    assert errors == []
+    assert len(reads) >= 3
+    assert max(reads) < sm.READ_TIMEOUT_SECONDS
+
+
+def test_the_longest_wait_can_still_fix_the_next_period(
+    store: Store, target: Awaited, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    began = closes_at(target.date) - timedelta(hours=1)
+
+    class Fake(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:
+            return began
+
+    monkeypatch.setattr(sm, "datetime", Fake)
+    written = int(began.timestamp()) + sm.WRITE_TIMEOUT_SECONDS + 5
+    store.db.create_function("unixepoch", 0, lambda: written)
+    store.add_ahead(1, target, State.COMPLETE, (A, B))
+    assert store.db.execute("SELECT verified FROM ahead").fetchall() == [(1,)]
 
 
 def test_read_only_connection_keeps_five_second_timeout(store: Store, tmp_path: Path) -> None:
