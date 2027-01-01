@@ -144,6 +144,7 @@ test('顯示另存結果時間與超過兩天提醒', async () => {
 })
 
 test('另存失敗時顯示失敗時間和最近一次成功時間', async () => {
+  const fakeDestination = 'fake-copy-destination'
   const resultAt = '2027-01-02T19:01:00+08:00'
   const lastSuccessAt = '2027-01-01T07:31:00+08:00'
   const view = await show({
@@ -153,12 +154,14 @@ test('另存失敗時顯示失敗時間和最近一次成功時間', async () =>
       copy_result_at: resultAt,
       copy_last_success_at: lastSuccessAt,
       copy_overdue: true,
-    },
+      copy_destination: fakeDestination,
+    } as SystemStatus['nightly'],
   })
 
   expect(view.text()).toContain('另存失敗')
   expect(view.text()).toContain(`最近一次成功：${moment(lastSuccessAt)}`)
   expect(view.text()).toContain('另存已超過 2 天')
+  expect(view.text()).not.toContain(fakeDestination)
   const copy = view.findAll('dd').find((row) => row.text().includes('另存失敗'))
   expect(copy?.text()).toContain(
     `另存失敗，${moment(resultAt)}；最近一次成功：${moment(lastSuccessAt)}`,
