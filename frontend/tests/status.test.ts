@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { SystemStatus } from '../src/api'
+import { moment } from '../src/format'
 import StatusView from '../src/views/StatusView.vue'
 
 const status: SystemStatus = {
@@ -125,39 +126,42 @@ test.each(['已另存並核對', '另存失敗', '沒有另存'])('顯示另存�
 })
 
 test('顯示另存結果時間與超過兩天提醒', async () => {
+  const resultAt = '2027-01-02T12:00:00+08:00'
   const view = await show({
     nightly: {
       ...status.nightly,
       copy_result: '已另存並核對，但舊的另存沒有清掉',
-      copy_result_at: '2027-01-02T12:00:00+08:00',
-      copy_last_success_at: '2027-01-02T12:00:00+08:00',
+      copy_result_at: resultAt,
+      copy_last_success_at: resultAt,
       copy_overdue: true,
     },
   })
 
   expect(view.text()).toContain('已另存並核對，但舊的另存沒有清掉')
-  expect(view.text()).toContain('2027-01-02 12:00')
+  expect(view.text()).toContain(moment(resultAt))
   expect(view.text()).toContain('另存已超過 2 天')
   view.unmount()
 })
 
 test('另存失敗時顯示失敗時間和最近一次成功時間', async () => {
+  const resultAt = '2027-01-02T19:01:00+08:00'
+  const lastSuccessAt = '2027-01-01T07:31:00+08:00'
   const view = await show({
     nightly: {
       ...status.nightly,
       copy_result: '另存失敗',
-      copy_result_at: '2027-01-02T19:01:00+08:00',
-      copy_last_success_at: '2027-01-01T07:31:00+08:00',
+      copy_result_at: resultAt,
+      copy_last_success_at: lastSuccessAt,
       copy_overdue: true,
     },
   })
 
   expect(view.text()).toContain('另存失敗')
-  expect(view.text()).toContain('最近一次成功：2027-01-01 07:31')
+  expect(view.text()).toContain(`最近一次成功：${moment(lastSuccessAt)}`)
   expect(view.text()).toContain('另存已超過 2 天')
   const copy = view.findAll('dd').find((row) => row.text().includes('另存失敗'))
   expect(copy?.text()).toContain(
-    '另存失敗，2027-01-02 19:01；最近一次成功：2027-01-01 07:31',
+    `另存失敗，${moment(resultAt)}；最近一次成功：${moment(lastSuccessAt)}`,
   )
   view.unmount()
 })
