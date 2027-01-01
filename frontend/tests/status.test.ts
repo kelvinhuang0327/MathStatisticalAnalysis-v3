@@ -9,7 +9,7 @@ const status: SystemStatus = {
   database_changed_at: '2026-12-31T12:00:00+08:00',
   backup: null, backup_unavailable: false, parallel_day: 1,
   categories: [], work: [],
-  nightly: { result: '沒有紀錄', at: null, reason: '還沒有自動更新的紀錄。', overdue: false },
+  nightly: { result: '沒有紀錄', at: null, reason: '還沒有自動更新的紀錄。', overdue: false, copy_result: '沒有另存' },
   tracking: [],
   backfill: { running: false, stopping: false, done: 0, total: null, problems: [], error: null },
   intake: null,
@@ -27,16 +27,20 @@ async function show(changes: Partial<SystemStatus> = {}) {
 test('沒有備份與並行第一天', async () => {
   const view = await show()
   expect(view.text()).toContain('還沒有備份')
+  expect(view.text()).toContain('共 0 份')
+  expect(view.text()).toContain('沒有另存')
   expect(view.text()).toContain('第 1 天，共 14 天')
   view.unmount()
 })
 
 test('顯示備份時間、大小及過期提醒，第十四天仍顯示進度', async () => {
   const view = await show({
-    backup: { time: '2027-01-01T12:00:00+08:00', size: 12000000, overdue: true },
+    backup: { time: '2027-01-01T12:00:00+08:00', size: 12000000, overdue: true, count: 7, oldest: '2026-12-25T12:00:00+08:00' },
     parallel_day: 14,
   })
   expect(view.text()).toContain('12 MB')
+  expect(view.text()).toContain('共 7 份')
+  expect(view.text()).toContain('2026-12-25')
   expect(view.text()).toContain('2027-01-01')
   expect(view.text()).toContain('備份已超過 2 天')
   expect(view.text()).toContain('第 14 天，共 14 天')
@@ -45,9 +49,10 @@ test('顯示備份時間、大小及過期提醒，第十四天仍顯示進度',
 
 test('剛好兩天不提醒，第十五天可以比對', async () => {
   const view = await show({
-    backup: { time: '2027-01-01T12:00:00+08:00', size: 12000000, overdue: false },
+    backup: { time: '2027-01-01T12:00:00+08:00', size: 12000000, overdue: false, count: 1, oldest: '2027-01-01T12:00:00+08:00' },
     parallel_day: 15,
   })
+  expect(view.text()).toContain('共 1 份')
   expect(view.text()).not.toContain('備份已超過 2 天')
   expect(view.text()).toContain('已滿 14 天，可以執行比對')
   view.unmount()
@@ -67,7 +72,7 @@ test.each([
   ['失敗', '2027-01-01T22:00:00+08:00', true],
   ['成功', '2027-01-01T22:00:00+08:00', true],
 ])('自動更新：%s', async (result, at, overdue) => {
-  const view = await show({ nightly: { result, at, reason: '一句原因。', overdue } })
+  const view = await show({ nightly: { result, at, reason: '一句原因。', overdue, copy_result: '沒有另存' } })
   expect(view.text()).toContain(result)
   expect(view.text()).toContain('一句原因。')
   expect(view.text().includes('超過 26 小時沒有更新')).toBe(overdue)
@@ -94,5 +99,12 @@ test('更新到哪一期與還沒計算放在最前面', async () => {
   expect(heads.slice(0, 3)).toEqual(['類別', '更新到', '還沒計算'])
   expect(view.get('[role="region"][aria-label="各類別資料完整欄位"]').attributes('tabindex')).toBe('0')
   expect(view.get('[role="region"][aria-label="切換後追蹤完整欄位"]').attributes('tabindex')).toBe('0')
+  view.unmount()
+})
+
+
+test.each(['已另存並核對', '另存失敗', '沒有另存'])('顯示另存結果：%s', async (copy_result) => {
+  const view = await show({ nightly: { ...status.nightly, copy_result } })
+  expect(view.text()).toContain(copy_result)
   view.unmount()
 })

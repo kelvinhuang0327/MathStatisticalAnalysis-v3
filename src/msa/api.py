@@ -102,7 +102,13 @@ def _backup_status(now: datetime) -> tuple[BackupStatus | None, bool]:
         if not found:
             return None, vanished
         stamp, size = max(found)
-        return BackupStatus(time=stamp, size=size, overdue=now - stamp > timedelta(days=2)), False
+        return BackupStatus(
+            time=stamp,
+            size=size,
+            overdue=now - stamp > timedelta(days=2),
+            count=len(found),
+            oldest=min(found)[0],
+        ), False
     except FileNotFoundError:
         return None, False
     except OSError:
@@ -123,11 +129,18 @@ def _nightly_status(log: Path | None, now: datetime) -> NightlyStatus:
     except OSError:
         return none.model_copy(update={"result": "無法讀取", "reason": "讀不到自動更新的紀錄。"})
     last, output, begin = None, "", 0
+    copy_result = "沒有另存"
     for last in NIGHTLY_MARK.finditer(text):
         if last[2] is None:
             begin = last.end()
         else:
             output = text[begin : last.start()]
+            if "另存失敗：" in output or "清理舊的另存備份失敗：" in output:
+                copy_result = "另存失敗"
+            elif "已另存一份並核對內容。" in output:
+                copy_result = "已另存並核對"
+            else:
+                copy_result = "沒有另存"
     if last is None:
         return none
     at = datetime.strptime(last[1], "%Y-%m-%d %H:%M:%S").replace(tzinfo=TAIWAN)
@@ -137,7 +150,13 @@ def _nightly_status(log: Path | None, now: datetime) -> NightlyStatus:
         result, reason = "成功", "更新、計算與備份都完成了。"
     else:
         result, reason = "失敗", nightly_reason(output, int(last[2]))
-    return NightlyStatus(result=result, at=at, reason=reason, overdue=now - at > NIGHTLY_OVERDUE)
+    return NightlyStatus(
+        result=result,
+        at=at,
+        reason=reason,
+        overdue=now - at > NIGHTLY_OVERDUE,
+        copy_result=copy_result,
+    )
 
 
 def _tracking(store: Store, category: str) -> TrackingStatus:

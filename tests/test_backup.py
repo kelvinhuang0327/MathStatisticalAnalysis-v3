@@ -201,14 +201,14 @@ def test_backup_skip_rotate_and_restore_roundtrip(home: Path) -> None:
     assert skipped.path == first.path
     assert "略過備份" in format_backup(skipped)
 
-    # 資料庫更新後重做備份，最後才刪掉前一份
+    # 資料庫更新後重做備份，七份以內都保留
     store = Store(places.DATABASE)
     _add_sample_period(store, "T539", 3)
     store.close()
     second = backup(now=lambda: t3)
     assert not second.skipped
     assert second.path.name == "msa-20261231-220730.db.gz"
-    assert list(places.backup_folder().glob("msa-*.db.gz")) == [second.path]
+    assert set(places.backup_folder().glob("msa-*.db.gz")) == {first.path, second.path}
     assert latest_backup() == second.path
 
     # 刪除正式資料庫後還原，內容與期數都完整
@@ -258,7 +258,7 @@ def test_interrupted_backup_keeps_previous_and_next_run_recovers(home: Path) -> 
     recovered = backup(now=lambda: t2)
     assert not recovered.skipped
     assert not work.exists()
-    assert list(places.backup_folder().glob("msa-*.db.gz")) == [recovered.path]
+    assert set(places.backup_folder().glob("msa-*.db.gz")) == {previous.path, recovered.path}
 
 
 def test_corrupted_source_fails_and_keeps_previous(home: Path) -> None:
@@ -843,10 +843,11 @@ def test_restore_interrupt_after_publish_reports_completed(
     assert "不必重新還原" in shown.out
     assert "還原已停止" not in shown.err
     assert _snapshot(places.DATABASE) == expected
-    # 再執行一次：內容和備份相同就回報已完成。
+    # 再執行一次，已有正式資料庫就拒絕，內容不變。
     monkeypatch.setattr(places, "publish", original_publish)
-    assert restore_database() == 0
-    assert "還原已經完成" in capsys.readouterr().out
+    assert restore_database() == 1
+    assert "不會覆蓋" in capsys.readouterr().err
+    assert _snapshot(places.DATABASE) == expected
 
 
 def test_disk_full_during_backup_and_restore_give_plain_message(
@@ -951,3 +952,97 @@ def test_online_copy_sqlite_errors_use_plain_message(
     assert expected in err
     assert "無法讀取正式資料庫" not in err
     assert created.path.read_bytes() == previous
+
+
+def test_nine_backups_keep_seven_and_unrelated_files(home: Path) -> None:
+    folder = places.backup_folder()
+    folder.mkdir(parents=True)
+    for name in ("notes.txt", "msa-old.db.gz"):
+        (folder / name).write_bytes(b"keep")
+    made = []
+    for n in range(9):
+        with closing(Store(places.DATABASE)) as store:
+            store.add_strategy("T539", f"backup-test-{n}", 1)
+        made.append(backup(now=lambda: datetime(2027, 1, 1, tzinfo=UTC)).path)
+        assert mod.local_backups() == made[max(0, n - 6) :]
+    assert all((folder / name).read_bytes() == b"keep" for name in ("notes.txt", "msa-old.db.gz"))
+
+
+@pytest.mark.parametrize("step", ["_decompress", "verify_equal", "publish_backup"])
+def test_failure_before_publish_preserves_all_backups(
+    home: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    for n in range(3):
+        with closing(Store(places.DATABASE)) as store:
+            store.add_strategy("T539", f"before-fail-{n}", 1)
+        backup()
+    before = {path.name: path.read_bytes() for path in mod.local_backups()}
+    assert len(before) == 3
+    with closing(Store(places.DATABASE)) as store:
+        store.add_strategy("T539", "failure-new", 1)
+
+    def fail(*args, **kwargs):
+        raise OSError("injected failure")
+
+    monkeypatch.setattr(places if step == "publish_backup" else mod, step, fail)
+    with pytest.raises(OSError, match="injected failure"):
+        backup()
+    assert {path.name: path.read_bytes() for path in mod.local_backups()} == before
+
+
+def test_cleanup_failure_succeeds_and_reports_file(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for n in range(7):
+        with closing(Store(places.DATABASE)) as store:
+            store.add_strategy("T539", f"cleanup-{n}", 1)
+        backup()
+    before = mod.local_backups()
+    with closing(Store(places.DATABASE)) as store:
+        store.add_strategy("T539", "cleanup-next", 1)
+    original = Path.unlink
+
+    def fail_old(self: Path, missing_ok: bool = False) -> None:
+        if self == before[0]:
+            raise PermissionError(13, "denied")
+        original(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", fail_old)
+    assert make_backup() == 0
+    assert before[0].name in capsys.readouterr().err
+    assert all(p.exists() for p in before) and len(mod.local_backups()) == 8
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "msa-20270101-000000.db.gz",
+        "../msa-20270101-000000.db.gz",
+        "/tmp/msa-20270101-000000.db.gz",
+        "msa-old.db.gz",
+    ],
+)
+def test_cli_restore_invalid_name_never_writes(
+    home: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    saved = backup().path
+    places.DATABASE.unlink()
+    before = {p.relative_to(home) for p in home.rglob("*")}
+    assert main(["run", "--restore", name]) == 1
+    assert saved.name in capsys.readouterr().err
+    assert {p.relative_to(home) for p in home.rglob("*")} == before
+    assert not places.DATABASE.exists()
+
+
+def test_cli_restores_selected_middle_backup(home: Path) -> None:
+    snapshots = []
+    paths = []
+    for n in range(3):
+        with closing(Store(places.DATABASE)) as store:
+            store.add_strategy("T539", f"select-{n}", 1)
+        snapshots.append(_snapshot(places.DATABASE))
+        paths.append(backup().path)
+    places.DATABASE.unlink()
+    assert main(["run", "--restore", paths[1].name]) == 0
+    assert len(snapshots[1]) >= 6
+    assert _snapshot(places.DATABASE) == snapshots[1]

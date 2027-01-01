@@ -7,7 +7,7 @@
 4. 解壓縮到暫存資料夾。
 5. 執行 PRAGMA quick_check。
 6. 核對結構、每張表的筆數與內容都和複本相同。
-7. 放進 data/backup/，最後才刪掉前一份。
+7. 放進 data/backup/，最後才清理最新七份以外的備份。
 """
 
 import fcntl
@@ -37,7 +37,7 @@ CHUNK_SIZE = 1024 * 1024
 COMPARE_BATCH = 20_000
 EXTRA_SPACE = 32 * 1024 * 1024
 BACKUP_PATTERN = "msa-*.db.gz"
-BACKUP_NAME = re.compile(r"msa-\d{8}-\d{6}\.db\.gz")
+BACKUP_NAME = re.compile(r"msa-[0-9]{8}-[0-9]{6}\.db\.gz")
 RCLONE_TIMEOUT = 600.0
 RCLONE_ACTIONS = {
     "copy": "複製到目的地",
@@ -126,6 +126,7 @@ class BackupResult(NamedTuple):
     timings: BackupTimings
     copied: bool = False  # 已另存到 MSA_BACKUP_COPY，內容也核對過
     copy_error: str | None = None  # 另存或清理舊備份失敗的原因；本機備份不受影響
+    cleanup_errors: tuple[str, ...] = ()
 
 
 class RestoreTimings(NamedTuple):
@@ -178,12 +179,19 @@ def format_restore(result: RestoreResult) -> str:
     )
 
 
-def latest_backup(folder: Path | None = None) -> Path | None:
-    """最新的備份檔；檔名帶台灣時間，排序後最後一個就是最新。"""
+def local_backups(folder: Path | None = None) -> list[Path]:
+    """依檔名排序，僅列出符合格式的本機備份檔。"""
     directory = places.backup_folder() if folder is None else folder
     if not directory.is_dir():
-        return None
-    found = sorted(path for path in directory.glob(BACKUP_PATTERN) if path.is_file())
+        return []
+    return sorted(
+        path for path in directory.iterdir() if BACKUP_NAME.fullmatch(path.name) and path.is_file()
+    )
+
+
+def latest_backup(folder: Path | None = None) -> Path | None:
+    """最新的備份檔；檔名帶台灣時間。"""
+    found = local_backups(folder)
     return found[-1] if found else None
 
 
@@ -372,7 +380,7 @@ def _same_as_latest(copy_sha256: str, latest: Path) -> bool:
 def _name_after(stamp: datetime, latest: Path | None) -> str:
     """檔名的先後就是備份的先後。時鐘倒退過時，改用前一份的時間再加一秒。"""
     name = f"msa-{stamp:%Y%m%d-%H%M%S}.db.gz"
-    if latest is None or not BACKUP_NAME.fullmatch(latest.name) or name >= latest.name:
+    if latest is None or not BACKUP_NAME.fullmatch(latest.name) or name > latest.name:
         return name
     previous = datetime.strptime(latest.name, "msa-%Y%m%d-%H%M%S.db.gz")
     return f"msa-{previous + timedelta(seconds=1):%Y%m%d-%H%M%S}.db.gz"
@@ -572,7 +580,12 @@ def backup(
             t_verify = time.monotonic() - t0
 
             t0 = time.monotonic()
-            published = places.publish_backup(staged_gz, name, dest_dir)
+            cleanup_errors: list[str] = []
+
+            def cleanup_failed(path: Path, error: OSError) -> None:
+                cleanup_errors.append(f"{path.name}：{error.strerror or str(error)}")
+
+            published = places.publish_backup(staged_gz, name, dest_dir, cleanup_failed)
             t_publish = time.monotonic() - t0
             size = published.stat().st_size
             total = time.monotonic() - started
@@ -581,7 +594,7 @@ def backup(
             _clean_work(folder)
 
     timings = BackupTimings(t_copy, t_compress, t_decompress, t_quick, t_verify, t_publish, total)
-    return BackupResult(published, size, False, timings, *saved)
+    return BackupResult(published, size, False, timings, *saved, tuple(cleanup_errors))
 
 
 def restore(
@@ -592,9 +605,7 @@ def restore(
     """從備份還原正式資料庫。已經有正式資料庫或舊的日誌檔時一律拒絕，不覆蓋。"""
     started = time.monotonic()
     target = places.DATABASE if destination is None else destination
-    existed = target.exists()
-    if not existed:
-        places.check_vacant(target)
+    places.check_vacant(target)
 
     if source is None:
         archive = latest_backup()
@@ -604,8 +615,6 @@ def restore(
         archive = source
     remote_destination = os.environ.get("MSA_BACKUP_COPY") if source is None else None
     if (archive is None or not archive.is_file()) and not remote_destination:
-        if existed:
-            places.check_vacant(target)
         raise BackupError("找不到備份檔案，無法還原。")
 
     with _work_dir(work) as folder:
@@ -634,13 +643,11 @@ def restore(
             t_verify = time.monotonic() - t0
 
             t0 = time.monotonic()
-            # 上次放好之後才被中斷時，內容會和備份完全相同；不同的一律拒絕，不覆蓋。
-            if not existed or _sha256_file(target) != sha:
-                places.publish(restored_path, target)
+            places.publish(restored_path, target)
             t_publish = time.monotonic() - t0
             size = target.stat().st_size
         finally:
             _clean_work(folder)
 
     timings = RestoreTimings(t_decompress, t_quick, t_verify, t_publish, time.monotonic() - started)
-    return RestoreResult(archive, target, size, tables, timings, existed)
+    return RestoreResult(archive, target, size, tables, timings)
