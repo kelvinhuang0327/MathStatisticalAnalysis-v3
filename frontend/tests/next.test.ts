@@ -58,7 +58,7 @@ const STATUS: SystemStatus = {
     { category: 'B649', periods: 2093, last: 115000011, last_date: '2026-02-06', strategies: 409, scored: 492555, missing: 351353, next_period: 115000012, ahead: 0, waiting: 409 },
     { category: 'P638', periods: 0, last: null, last_date: null, strategies: 0, scored: 0, missing: 0, next_period: null, ahead: 0, waiting: 0 },
   ],
-  work: [{ title: '把舊正式庫轉進新資料庫', running: false }],
+  work: [{ title: '補算缺少的期數', running: false }],
   backfill: { running: false, stopping: false, done: 0, total: null, problems: [], error: null },
   intake: null,
 }

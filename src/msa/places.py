@@ -35,7 +35,7 @@ PUBLIC = (
     Place(".githooks/", ("pre-push",), "推送前檢查"),
     Place(".github/workflows/", ("*.yml",), "GitHub 自動測試"),
     Place("src/msa/", ("*.py",), "後端。一個檔案只負責一件事"),
-    Place("src/msa/legacy/", ("*.py", "baseline.json"), "讀取舊系統、轉換與比對。切換後整個刪除"),
+    Place("src/msa/legacy/", ("*.py",), "新舊系統並行比對用，只讀舊排程預測"),
     Place("src/msa/strategies/", ("*.py",), "策略的登記與共同介面"),
     Place("src/msa/strategies/b649/", ("*.py",), "只給 B649 用的策略"),
     Place("src/msa/strategies/p638/", ("*.py",), "只給 P638 用的策略"),
@@ -59,7 +59,7 @@ PUBLIC = (
     Place("frontend/src/components/", ("*.vue",), "畫面共用的元件與策略詳情抽屜"),
     Place("frontend/tests/", ("*.test.ts",), "畫面測試"),
     Place(
-        "tests/", ("test_*.py", "legacy_sample.py", "public_safety.py", "reference.py"),
+        "tests/", ("test_*.py", "public_safety.py", "reference.py"),
         "後端測試、推送前檢查，以及獨立的核對程式",
     ),
 )  # fmt: skip
@@ -79,7 +79,6 @@ LOCAL = (
 
 # 每種工作固定一個暫存資料夾，同時只能跑一份；完成後由程式刪除，中斷時留著接續。
 WORK = {
-    "convert": "把舊正式庫轉進新資料庫",
     "backfill": "補算缺少的期數",
     "backup": "備份與還原正式資料庫",
     "import": "轉入等待匯入的結果（階段 12）",

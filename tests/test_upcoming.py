@@ -1,4 +1,4 @@
-"""從資料庫讀取下一期事前固定的組合：狀態、合併、排序、無名次與舊系統來源。"""
+"""從資料庫讀取下一期事前固定的組合：狀態、合併、排序與無名次原因。"""
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -11,7 +11,6 @@ from msa.groups import pack, pack_outcome
 from msa.periods import BOUNDARIES, closes_at
 from msa.store import State, Store
 from msa.strategies.lookahead import no_rank_reason
-from msa.upcoming import Forecast, ForecastError, Proposal
 
 B649_PERIOD = BOUNDARIES["B649"].gap_end + 1
 P638_PERIOD = BOUNDARIES["P638"].gap_end + 1
@@ -62,11 +61,10 @@ def _make_levels_store(path: Path) -> Store:
 def test_no_awaited_period_returns_empty_plan(tmp_path: Path) -> None:
     store = Store(tmp_path / "store", create=True)
     try:
-        found = upcoming.plan(store, "B649", source=lambda _: pytest.fail("should not call source"))
+        found = upcoming.plan(store, "B649")
         assert found.period is None
         assert found.sizes == ()
         assert found.entries == ()
-        assert found.legacy == ()
     finally:
         store.close()
 
@@ -227,51 +225,5 @@ def test_p638_keeps_second_zone(tmp_path: Path) -> None:
         (entry,) = found.entries
         assert entry.numbers == ((1, 2, 3, 4, 5, 6), (7, 8, 9, 10, 11, 12))
         assert entry.seconds == (2, 7)
-    finally:
-        store.close()
-
-
-def test_legacy_matching_mismatch_and_errors(tmp_path: Path) -> None:
-    store = _make_b649(tmp_path / "store")
-    try:
-        awaited = store.awaited("B649")
-        assert awaited is not None
-        g1 = pack("B649", [1, 2, 3, 4, 5, 6])
-        g2 = pack("B649", [7, 8, 9, 10, 11, 12])
-        g3 = pack("B649", [13, 14, 15, 16, 17, 18])
-        g4 = pack("B649", [19, 20, 21, 22, 23, 24])
-        g5 = pack("B649", [25, 26, 27, 28, 29, 30])
-        v = _add_strategy(store, "B649", "five_5bet", 5)
-        store.add_ahead(v, awaited, State.COMPLETE, (g1, g2, g3, g4, g5))
-
-        now = datetime(2099, 1, 1, tzinfo=UTC)
-        matching = Forecast(
-            "舊系統",
-            awaited.period,
-            closes_at(awaited.date),
-            now,
-            B649_PERIOD,
-            (
-                Proposal("11 個策略的共識", None, (g1,)),
-                Proposal("固定的分散排法", None, (g1, g2, g3, g4, g5)),
-                Proposal(None, "single_strategy", (g1, g2, g3, g4, g5)),
-            ),
-        )
-        found = upcoming.plan(store, "B649", 5, lambda _: matching, now=now)
-        assert [item.title for item in found.legacy] == ["固定的分散排法"]
-        assert found.legacy_note is None
-
-        mismatched = matching._replace(period=awaited.period - 1)
-        diff = upcoming.plan(store, "B649", 5, lambda _: mismatched, now=now)
-        assert diff.legacy == ()
-        assert diff.legacy_note is not None and "不同" in diff.legacy_note
-
-        def broken(_: str) -> Forecast | None:
-            raise ForecastError("舊系統的預測檔格式不同：x.json")
-
-        damaged = upcoming.plan(store, "B649", 5, broken, now=now)
-        assert damaged.legacy == ()
-        assert damaged.legacy_note == "舊系統的預測檔格式不同：x.json"
-        assert len(damaged.entries) == 1
     finally:
         store.close()

@@ -4,12 +4,31 @@ import hashlib
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from msa.groups import pack
 from msa.periods import Phase, phase
 from msa.places import MAIN
-from msa.upcoming import Forecast, ForecastError, Proposal
+
+
+class ForecastError(Exception):
+    """舊排程預測檔的內容不完整或格式不同。"""
+
+
+class Proposal(NamedTuple):
+    label: str | None
+    strategy: str | None
+    groups: tuple[int, ...]
+
+
+class Forecast(NamedTuple):
+    source: str
+    period: int
+    scheduled_at: datetime
+    produced_at: datetime
+    seen_until: int
+    proposals: tuple[Proposal, ...]
+
 
 CATEGORY = "B649"
 """舊系統只有這個類別會自動產生。"""

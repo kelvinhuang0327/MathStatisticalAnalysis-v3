@@ -681,8 +681,14 @@ def test_status_backup_removed_while_listing(
     assert api._backup_status(now) == (None, True)
 
 
+def test_next_api_omits_removed_legacy_fields(client: TestClient) -> None:
+    response = client.get("/api/next?category=T539")
+    assert response.status_code == 200
+    assert {"legacy", "legacy_note"}.isdisjoint(response.json())
+
+
 def test_the_app_no_longer_reads_the_old_system() -> None:
-    code = "import sys, msa.cli; sys.exit('msa.legacy.forecasts' in sys.modules)"
+    code = "import sys, msa.cli; sys.exit(any(m.startswith('msa.legacy') for m in sys.modules))"
     assert subprocess.run([sys.executable, "-c", code]).returncode == 0
 
 

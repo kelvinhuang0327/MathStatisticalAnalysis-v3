@@ -233,7 +233,7 @@ def last_period(store: Store, category: str) -> tuple[int, str]:
         "SELECT period,date FROM period WHERE category=? ORDER BY period DESC LIMIT 1", (category,)
     ).fetchone()
     if not found:
-        raise IntakeError(f"{category} 還沒有任何期次。先轉入舊系統的結果。")
+        raise IntakeError(f"{category} 還沒有任何期次。請先從備份還原。")
     return int(found[0]), str(found[1])
 
 
@@ -342,6 +342,8 @@ class Intake:
 
     def update(self) -> Updated:
         """官方網站加上上傳資料夾。其中一個讀不到時，另一個照常。"""
+        if not self.database.is_file():
+            raise IntakeError("還沒有資料。請先從備份還原。")
         found: list[Found] = [item for item in self._found if item.source == MANUAL]
         problems: list[str] = []
         with places.working("backfill"):

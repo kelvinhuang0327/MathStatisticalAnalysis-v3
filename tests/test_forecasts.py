@@ -11,11 +11,10 @@ from fastapi.testclient import TestClient
 from msa import places
 from msa.api import create_app
 from msa.groups import pack, pack_outcome
-from msa.legacy.forecasts import latest
+from msa.legacy.forecasts import ForecastError, latest
 from msa.periods import BOUNDARIES
 from msa.rules import rule_for
 from msa.store import State, Store
-from msa.upcoming import ForecastError
 from msa.wording import scan_text
 
 PERIOD = BOUNDARIES["B649"].gap_end + 6
@@ -138,7 +137,7 @@ def client(tmp_path: Path) -> TestClient:
     store.add_strategy("B649", "test_pair", 2)
     store.close()
     return TestClient(
-        create_app(tmp_path, tmp_path / "store", lambda name: latest(name, tmp_path / "old")),
+        create_app(tmp_path, tmp_path / "store"),
         base_url="http://127.0.0.1",
     )
 
@@ -147,7 +146,8 @@ def test_next_page(client: TestClient, tmp_path: Path) -> None:
     assert client.get("/api/next?category=X").status_code == 404
     for category in ("B649", "T539"):
         body = client.get(f"/api/next?category={category}").json()
-        assert (body["source"], body["proposals"], body["legacy"]) == (None, [], [])
+        assert (body["source"], body["proposals"]) == (None, [])
+        assert {"legacy", "legacy_note"}.isdisjoint(body)
 
     store = Store(tmp_path / "store")
     outcome = pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)
@@ -164,12 +164,11 @@ def test_next_page(client: TestClient, tmp_path: Path) -> None:
     store.add_ahead(version, awaited, State.COMPLETE, (other, first))
     store.close()
 
-    # 期號相同：舊系統只保留「固定的分散排法」（2 組），單一策略不再重複列出。
-    make(tmp_path / "old", awaited.period, scheduled_at="2099-01-01T20:30:00+08:00")
     response = client.get("/api/next?category=B649")
     assert response.status_code == 200
     assert list(scan_text("/api/next", response.text)) == []
     body = response.json()
+    assert {"legacy", "legacy_note"}.isdisjoint(body)
     assert (body["source"], body["period"], body["groups"], body["seen_until"]) == (
         "資料庫", awaited.period, 2, PERIOD - 1,
     )  # fmt: skip
@@ -178,42 +177,8 @@ def test_next_page(client: TestClient, tmp_path: Path) -> None:
     (pair,) = body["proposals"]
     assert (pair["title"], pair["code"], pair["numbers"]) == ("test pair", "B-0001", [OTHER, FIRST])
     assert pair["strategies"] == [{"code": "B-0001", "title": "test pair", "reason": None}]
-    (spread,) = body["legacy"]
-    assert (spread["title"], spread["code"], spread["groups"]) == ("固定的分散排法", None, 2)
-    assert spread["structure_gain"] == pytest.approx(spread["expected"] - spread["baseline"])
-    assert spread["structure_gain"] > 0
 
     assert client.get("/api/next?category=B649&groups=99").status_code == 404
-
-
-def test_damaged_or_mismatched_forecast_keeps_page_working(
-    client: TestClient, tmp_path: Path
-) -> None:  # fmt: skip
-    store = Store(tmp_path / "store")
-    outcome = pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)
-    store.add_periods("B649", [(PERIOD - 1, "2099-01-02", outcome)])
-    awaited = store.awaited("B649")
-    assert awaited is not None
-    version = store.add_version(
-        store.db.execute("SELECT id FROM strategy WHERE name='test_pair'").fetchone()[0],
-        "v1", "code", {},
-    )  # fmt: skip
-    store.activate(version)
-    store.add_ahead(version, awaited, State.COMPLETE, (pack("B649", OTHER), pack("B649", FIRST)))
-    store.close()
-
-    make(tmp_path / "old", awaited.period - 1)
-    mismatched = client.get("/api/next?category=B649")
-    assert mismatched.status_code == 200
-    assert mismatched.json()["legacy"] == []
-    assert "不同" in mismatched.json()["legacy_note"]
-
-    make(tmp_path / "old", awaited.period, schema_version="other")
-    response = client.get("/api/next?category=B649")
-    assert response.status_code == 200
-    assert response.json()["legacy"] == []
-    assert "格式不同" in response.json()["legacy_note"]
-    assert len(response.json()["proposals"]) == 1
 
 
 def test_status_page(
@@ -228,11 +193,11 @@ def test_status_page(
     assert [item["category"] for item in body["categories"]] == ["B649", "P638", "T539"]
     assert body["categories"][0]["last"] is None
 
-    with pytest.raises(RuntimeError), places.working("convert"):
+    with pytest.raises(RuntimeError), places.working("backfill"):
         assert client.get("/api/status").json()["work"] == [
-            {"title": places.WORK["convert"], "running": True}
+            {"title": places.WORK["backfill"], "running": True}
         ]
         raise RuntimeError
     assert client.get("/api/status").json()["work"] == [
-        {"title": places.WORK["convert"], "running": False}
+        {"title": places.WORK["backfill"], "running": False}
     ]
