@@ -490,3 +490,22 @@ def test_official_infinite_period_does_not_block_other_categories(home: Path) ->
     assert updated.added == {"P638": 1, "T539": 1}
     assert len(updated.problems) == 1
     assert "格式和以前不同" in updated.problems[0]
+
+
+def test_fractional_official_period_is_not_silently_truncated(home: Path) -> None:
+    source = site(B649=1, P638=1, T539=1)
+
+    def changed_format(url: str) -> bytes:
+        body = source(url)
+        if "Daily539Result?" in url:
+            answer = json.loads(body)
+            answer["content"]["daily539Res"][0]["period"] += 0.5
+            return json.dumps(answer).encode()
+        return body
+
+    before = periods("T539")
+    updated = Intake(changed_format).update()
+    assert updated.added == {"B649": 1, "P638": 1}
+    assert periods("T539") == before
+    assert len(updated.problems) == 1
+    assert "格式和以前不同" in updated.problems[0]

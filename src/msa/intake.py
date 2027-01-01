@@ -156,7 +156,11 @@ def _official_rows(category: str, key: str, body: bytes) -> list[Found]:
             if len(numbers) not in (size, size + 1):
                 raise ValueError("號碼的個數不對")
             day = str(row["lotteryDate"])[:10]
-            rows.append(check(category, int(row["period"]), day, numbers[:size], second, OFFICIAL))
+            period = row["period"]
+            number = int(period)
+            if isinstance(period, float) and period != number:
+                raise ValueError("期號不是整數")
+            rows.append(check(category, number, day, numbers[:size], second, OFFICIAL))
         return rows
     except (KeyError, TypeError, ValueError, OverflowError) as error:
         raise IntakeError(f"官方網站的 {category} 資料格式和以前不同：{error}") from error
