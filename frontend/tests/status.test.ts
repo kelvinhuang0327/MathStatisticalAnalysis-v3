@@ -9,7 +9,10 @@ const status: SystemStatus = {
   database_changed_at: '2026-12-31T12:00:00+08:00',
   backup: null, backup_unavailable: false, parallel_day: 1,
   categories: [], work: [],
-  nightly: { result: '沒有紀錄', at: null, reason: '還沒有自動更新的紀錄。', overdue: false, copy_result: '沒有另存' },
+  nightly: {
+    result: '沒有紀錄', at: null, reason: '還沒有自動更新的紀錄。', overdue: false,
+    copy_result: '沒有另存', copy_result_at: null, copy_last_success_at: null, copy_overdue: false,
+  },
   tracking: [],
   backfill: { running: false, stopping: false, done: 0, total: null, problems: [], error: null },
   intake: null,
@@ -42,6 +45,7 @@ test('顯示備份時間、大小及過期提醒，第十四天仍顯示進度',
   expect(view.text()).toContain('共 7 份')
   expect(view.text()).toContain('2026-12-25')
   expect(view.text()).toContain('2027-01-01')
+  expect(view.text()).toContain('共 7 份，最早')
   expect(view.text()).toContain('備份已超過 2 天')
   expect(view.text()).toContain('第 14 天，共 14 天')
   view.unmount()
@@ -72,7 +76,18 @@ test.each([
   ['失敗', '2027-01-01T22:00:00+08:00', true],
   ['成功', '2027-01-01T22:00:00+08:00', true],
 ])('自動更新：%s', async (result, at, overdue) => {
-  const view = await show({ nightly: { result, at, reason: '一句原因。', overdue, copy_result: '沒有另存' } })
+  const view = await show({
+    nightly: {
+      result,
+      at,
+      reason: '一句原因。',
+      overdue,
+      copy_result: '沒有另存',
+      copy_result_at: null,
+      copy_last_success_at: null,
+      copy_overdue: false,
+    },
+  })
   expect(view.text()).toContain(result)
   expect(view.text()).toContain('一句原因。')
   expect(view.text().includes('超過 26 小時沒有更新')).toBe(overdue)
@@ -106,5 +121,43 @@ test('更新到哪一期與還沒計算放在最前面', async () => {
 test.each(['已另存並核對', '另存失敗', '沒有另存'])('顯示另存結果：%s', async (copy_result) => {
   const view = await show({ nightly: { ...status.nightly, copy_result } })
   expect(view.text()).toContain(copy_result)
+  view.unmount()
+})
+
+test('顯示另存結果時間與超過兩天提醒', async () => {
+  const view = await show({
+    nightly: {
+      ...status.nightly,
+      copy_result: '已另存並核對，但舊的另存沒有清掉',
+      copy_result_at: '2027-01-02T12:00:00+08:00',
+      copy_last_success_at: '2027-01-02T12:00:00+08:00',
+      copy_overdue: true,
+    },
+  })
+
+  expect(view.text()).toContain('已另存並核對，但舊的另存沒有清掉')
+  expect(view.text()).toContain('2027-01-02 12:00')
+  expect(view.text()).toContain('另存已超過 2 天')
+  view.unmount()
+})
+
+test('另存失敗時顯示失敗時間和最近一次成功時間', async () => {
+  const view = await show({
+    nightly: {
+      ...status.nightly,
+      copy_result: '另存失敗',
+      copy_result_at: '2027-01-02T19:01:00+08:00',
+      copy_last_success_at: '2027-01-01T07:31:00+08:00',
+      copy_overdue: true,
+    },
+  })
+
+  expect(view.text()).toContain('另存失敗')
+  expect(view.text()).toContain('最近一次成功：2027-01-01 07:31')
+  expect(view.text()).toContain('另存已超過 2 天')
+  const copy = view.findAll('dd').find((row) => row.text().includes('另存失敗'))
+  expect(copy?.text()).toContain(
+    '另存失敗，2027-01-02 19:01；最近一次成功：2027-01-01 07:31',
+  )
   view.unmount()
 })

@@ -75,7 +75,10 @@ PARALLEL_START = date(2026, 12, 31)
 BACKUP_NAME = re.compile(r"msa-[0-9]{8}-[0-9]{6}\.db\.gz\Z")
 NIGHTLY_MARK = re.compile(r"^== ([0-9-]{10} [0-9:]{8}) (?:開始|結束代碼 ([0-9]+))$", re.MULTILINE)
 NIGHTLY_TAIL = 64 * 1024
+NIGHTLY_COPY_TAIL = 16 * 1024 * 1024
+NIGHTLY_COPY_CHUNK = 1024 * 1024
 NIGHTLY_OVERDUE = timedelta(hours=26)
+NIGHTLY_COPY_OVERDUE = timedelta(hours=48)
 
 
 class _DatabaseCache:
@@ -170,31 +173,38 @@ def _backup_status(now: datetime) -> tuple[BackupStatus | None, bool]:
 
 
 def _nightly_status(log: Path | None, now: datetime) -> NightlyStatus:
-    """排程紀錄只讀檔尾，看最後一次的開始與結束代碼；原始內容不外露。"""
+    """自動更新沿用原本檔尾判讀；另存狀態只分析有限範圍內的完整更新。"""
     none = NightlyStatus(result="沒有紀錄", at=None, reason="還沒有自動更新的紀錄。", overdue=False)
     if log is None:
         return none
     try:
         with log.open("rb") as file:
-            file.seek(max(0, file.seek(0, 2) - NIGHTLY_TAIL))
-            text = file.read().decode("utf-8", errors="replace")
+            end = file.seek(0, 2)
+            start = max(0, end - NIGHTLY_COPY_TAIL)
+            cursor = end
+            chunks: list[bytes] = []
+            while cursor > start:
+                previous = cursor
+                cursor = max(start, previous - NIGHTLY_COPY_CHUNK)
+                file.seek(cursor)
+                chunks.insert(0, file.read(previous - cursor))
+                if cursor == start:
+                    break
+                raw = b"".join(chunks)
+                if _nightly_completed_count(raw.decode("utf-8", errors="replace")) >= 6:
+                    break
+            raw = b"".join(chunks)
     except FileNotFoundError:
         return none
     except OSError:
         return none.model_copy(update={"result": "無法讀取", "reason": "讀不到自動更新的紀錄。"})
+    text = raw[-NIGHTLY_TAIL:].decode("utf-8", errors="replace")
     last, output, begin = None, "", 0
-    copy_result = "沒有另存"
     for last in NIGHTLY_MARK.finditer(text):
         if last[2] is None:
             begin = last.end()
         else:
             output = text[begin : last.start()]
-            if "另存失敗：" in output or "清理舊的另存備份失敗：" in output:
-                copy_result = "另存失敗"
-            elif "已另存一份並核對內容。" in output:
-                copy_result = "已另存並核對"
-            else:
-                copy_result = "沒有另存"
     if last is None:
         return none
     at = datetime.strptime(last[1], "%Y-%m-%d %H:%M:%S").replace(tzinfo=TAIWAN)
@@ -204,13 +214,64 @@ def _nightly_status(log: Path | None, now: datetime) -> NightlyStatus:
         result, reason = "成功", "更新、計算與備份都完成了。"
     else:
         result, reason = "失敗", nightly_reason(output, int(last[2]))
+    copy_result, copy_result_at, copy_last_success_at, copy_overdue = _nightly_copy_status(
+        raw.decode("utf-8", errors="replace"), now
+    )
     return NightlyStatus(
         result=result,
         at=at,
         reason=reason,
         overdue=now - at > NIGHTLY_OVERDUE,
         copy_result=copy_result,
+        copy_result_at=copy_result_at,
+        copy_last_success_at=copy_last_success_at,
+        copy_overdue=copy_overdue,
     )
+
+
+def _nightly_completed_count(text: str) -> int:
+    """計算有限範圍內完整的開始與結束紀錄。"""
+    started = False
+    completed = 0
+    for mark in NIGHTLY_MARK.finditer(text):
+        if mark[2] is None:
+            started = True
+        elif started:
+            completed += 1
+            started = False
+    return completed
+
+
+def _nightly_copy_status(
+    text: str, now: datetime
+) -> tuple[str, datetime | None, datetime | None, bool]:
+    """找最近六次已結束更新中的另存結果，不回傳任何紀錄內容。"""
+    runs: list[tuple[datetime, str]] = []
+    started: int | None = None
+    for mark in NIGHTLY_MARK.finditer(text):
+        if mark[2] is None:
+            started = mark.end()
+        elif started is not None:
+            at = datetime.strptime(mark[1], "%Y-%m-%d %H:%M:%S").replace(tzinfo=TAIWAN)
+            runs.append((at, text[started : mark.start()]))
+            started = None
+
+    events: list[tuple[str, datetime, bool]] = []
+    for at, output in runs[-6:]:
+        if "清理舊的另存備份失敗：" in output:
+            events.append(("已另存並核對，但舊的另存沒有清掉", at, True))
+        elif "另存失敗：" in output:
+            events.append(("另存失敗", at, False))
+        elif "已另存一份並核對內容。" in output:
+            events.append(("已另存並核對", at, True))
+
+    if not events:
+        return "沒有另存", None, None, False
+
+    result, result_at, _ = events[-1]
+    last_success_at = next((at for _, at, success in reversed(events) if success), None)
+    overdue = last_success_at is not None and now - last_success_at > NIGHTLY_COPY_OVERDUE
+    return result, result_at, last_success_at, overdue
 
 
 def _tracking(store: Store, category: str) -> TrackingStatus:

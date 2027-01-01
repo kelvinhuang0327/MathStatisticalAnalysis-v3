@@ -705,7 +705,10 @@ def test_backup_status_count_and_oldest(
     [
         ("已另存一份並核對內容。", "已另存並核對"),
         ("另存失敗：secret", "另存失敗"),
-        ("已另存一份並核對內容。\n清理舊的另存備份失敗：secret", "另存失敗"),
+        (
+            "已另存一份並核對內容。\n清理舊的另存備份失敗：secret",
+            "已另存並核對，但舊的另存沒有清掉",
+        ),
         ("其他訊息", "沒有另存"),
     ],
 )
@@ -724,3 +727,179 @@ def test_nightly_copy_result_uses_last_completed_run(
     found = api._nightly_status(log, datetime(2027, 1, 3, tzinfo=TAIWAN))
     assert found.copy_result == expected
     assert "secret" not in found.model_dump_json()
+
+
+def _nightly_run(start: str, end: str, output: str = "", code: int = 0) -> str:
+    return f"== {start} 開始\n{output}\n== {end} 結束代碼 {code}\n"
+
+
+def test_nightly_copy_uses_most_recent_result_and_remembers_success(tmp_path: Path) -> None:
+    log = tmp_path / "log"
+    success_at = datetime(2027, 1, 1, 7, 31, tzinfo=TAIWAN)
+    log.write_text(
+        _nightly_run(
+            "2027-01-01 07:30:00",
+            "2027-01-01 07:31:00",
+            "已另存一份並核對內容。",
+        )
+        + _nightly_run("2027-01-01 19:00:00", "2027-01-01 19:01:00"),
+        encoding="utf-8",
+    )
+
+    found = api._nightly_status(log, datetime(2027, 1, 1, 20, tzinfo=TAIWAN))
+
+    assert found.copy_result == "已另存並核對"
+    assert found.copy_result_at == success_at
+    assert found.copy_last_success_at == success_at
+    assert not found.copy_overdue
+
+
+def test_nightly_copy_failure_then_success_shows_new_success_time(tmp_path: Path) -> None:
+    log = tmp_path / "log"
+    log.write_text(
+        _nightly_run(
+            "2027-01-01 07:30:00",
+            "2027-01-01 07:31:00",
+            "另存失敗：fake-copy-destination",
+            1,
+        )
+        + _nightly_run(
+            "2027-01-01 19:00:00",
+            "2027-01-01 19:01:00",
+            "已另存一份並核對內容。",
+        ),
+        encoding="utf-8",
+    )
+
+    found = api._nightly_status(log, datetime(2027, 1, 1, 20, tzinfo=TAIWAN))
+
+    success_at = datetime(2027, 1, 1, 19, 1, tzinfo=TAIWAN)
+    assert found.copy_result == "已另存並核對"
+    assert found.copy_result_at == success_at
+    assert found.copy_last_success_at == success_at
+    assert "fake-copy-destination" not in found.model_dump_json()
+
+
+def test_nightly_copy_failure_keeps_earlier_success_time(tmp_path: Path) -> None:
+    log = tmp_path / "log"
+    log.write_text(
+        _nightly_run(
+            "2027-01-01 07:30:00",
+            "2027-01-01 07:31:00",
+            "已另存一份並核對內容。",
+        )
+        + _nightly_run(
+            "2027-01-01 19:00:00",
+            "2027-01-01 19:01:00",
+            "另存失敗：fake-copy-destination",
+            1,
+        ),
+        encoding="utf-8",
+    )
+
+    found = api._nightly_status(log, datetime(2027, 1, 1, 20, tzinfo=TAIWAN))
+
+    assert found.copy_result == "另存失敗"
+    assert found.copy_result_at == datetime(2027, 1, 1, 19, 1, tzinfo=TAIWAN)
+    assert found.copy_last_success_at == datetime(2027, 1, 1, 7, 31, tzinfo=TAIWAN)
+    assert not found.copy_overdue
+    assert "fake-copy-destination" not in found.model_dump_json()
+
+
+def test_nightly_copy_only_failure_and_overdue_success(tmp_path: Path) -> None:
+    log = tmp_path / "log"
+    log.write_text(
+        _nightly_run(
+            "2027-01-01 07:30:00",
+            "2027-01-01 07:31:00",
+            "另存失敗：fake-copy-destination",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    failed = api._nightly_status(log, datetime(2027, 1, 3, 8, tzinfo=TAIWAN))
+    assert failed.copy_result == "另存失敗"
+    assert failed.copy_result_at == datetime(2027, 1, 1, 7, 31, tzinfo=TAIWAN)
+    assert failed.copy_last_success_at is None
+    assert not failed.copy_overdue
+
+    log.write_text(
+        _nightly_run(
+            "2027-01-01 07:30:00",
+            "2027-01-01 07:31:00",
+            "已另存一份並核對內容。",
+        ),
+        encoding="utf-8",
+    )
+    exact = datetime(2027, 1, 3, 7, 31, tzinfo=TAIWAN)
+    assert not api._nightly_status(log, exact).copy_overdue
+    now = exact + timedelta(seconds=1)
+    overdue = api._nightly_status(log, now)
+    assert overdue.copy_result == "已另存並核對"
+    assert overdue.copy_last_success_at == datetime(2027, 1, 1, 7, 31, tzinfo=TAIWAN)
+    assert overdue.copy_overdue
+
+
+def test_nightly_copy_with_no_copy_and_unfinished_run(tmp_path: Path) -> None:
+    log = tmp_path / "log"
+    log.write_text(
+        _nightly_run("2027-01-01 07:30:00", "2027-01-01 07:31:00")
+        + "== 2027-01-01 19:00:00 開始\n另存失敗：unfinished fake-copy-destination\n",
+        encoding="utf-8",
+    )
+    found = api._nightly_status(log, datetime(2027, 1, 1, 20, tzinfo=TAIWAN))
+    assert found.copy_result == "沒有另存"
+    assert found.copy_result_at is None
+    assert found.copy_last_success_at is None
+    assert not found.copy_overdue
+    assert "fake-copy-destination" not in found.model_dump_json()
+
+
+def test_nightly_copy_searches_six_runs_past_large_backfill_output(tmp_path: Path) -> None:
+    log = tmp_path / "log"
+    progress = "補算進度：仍在處理資料。\n" * 5000
+    assert len(progress.encode("utf-8")) > api.NIGHTLY_TAIL
+    log.write_text(
+        _nightly_run(
+            "2027-01-01 07:30:00",
+            "2027-01-01 07:31:00",
+            "已另存一份並核對內容。",
+        )
+        + _nightly_run("2027-01-01 19:00:00", "2027-01-01 19:01:00")
+        + _nightly_run("2027-01-01 22:00:00", "2027-01-01 22:01:00", progress)
+        + _nightly_run("2027-01-02 07:30:00", "2027-01-02 07:31:00")
+        + _nightly_run("2027-01-02 19:00:00", "2027-01-02 19:01:00")
+        + _nightly_run("2027-01-02 22:00:00", "2027-01-02 22:01:00")
+        + "== 2027-01-03 07:30:00 開始\n另存失敗：unfinished fake-copy-destination\n",
+        encoding="utf-8",
+    )
+
+    found = api._nightly_status(log, datetime(2027, 1, 3, 7, 31, tzinfo=TAIWAN))
+
+    success_at = datetime(2027, 1, 1, 7, 31, tzinfo=TAIWAN)
+    assert found.copy_result == "已另存並核對"
+    assert found.copy_result_at == success_at
+    assert found.copy_last_success_at == success_at
+    assert found.result == "沒有跑完"
+    assert found.reason == "只有開始、沒有結束：可能還在更新，或中途被中斷。"
+    assert "fake-copy-destination" not in found.model_dump_json()
+
+
+def test_status_api_does_not_expose_copy_destination(tmp_path: Path, database: Path) -> None:
+    log = tmp_path / "log"
+    log.write_text(
+        _nightly_run(
+            "2027-01-01 07:30:00",
+            "2027-01-01 07:31:00",
+            "另存失敗：fake-copy-destination",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    response = TestClient(create_app(tmp_path, database, log=log), base_url="http://127.0.0.1").get(
+        "/api/status"
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["nightly"]["copy_result"] == "另存失敗"
+    assert "fake-copy-destination" not in response.text
