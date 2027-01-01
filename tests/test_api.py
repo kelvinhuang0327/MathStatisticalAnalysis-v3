@@ -485,3 +485,43 @@ def test_status_backup_removed_while_listing(
 def test_the_app_no_longer_reads_the_old_system() -> None:
     code = "import sys, msa.cli; sys.exit('msa.legacy.forecasts' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+
+
+@pytest.mark.parametrize("count", [1, 7])
+def test_backup_status_count_and_oldest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    monkeypatch.setattr(api.places, "backup_folder", lambda: tmp_path)
+    for day in range(1, count + 1):
+        (tmp_path / f"msa-202701{day:02d}-120000.db.gz").write_bytes(b"x")
+    (tmp_path / "msa-old.db.gz").write_bytes(b"ignored")
+    found, unavailable = api._backup_status(datetime(2027, 1, 8, tzinfo=TAIWAN))
+    assert not unavailable and found is not None
+    assert found.count == count
+    assert found.oldest == datetime(2027, 1, 1, 12, tzinfo=TAIWAN)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("已另存一份並核對內容。", "已另存並核對"),
+        ("另存失敗：secret", "另存失敗"),
+        ("已另存一份並核對內容。\n清理舊的另存備份失敗：secret", "另存失敗"),
+        ("其他訊息", "沒有另存"),
+    ],
+)
+def test_nightly_copy_result_uses_last_completed_run(
+    tmp_path: Path, message: str, expected: str
+) -> None:
+    log = tmp_path / "log"
+    log.write_text(
+        START
+        + message
+        + "\n== 2027-01-02 22:01:00 結束代碼 0\n"
+        + START
+        + "另存失敗：unfinished secret\n",
+        encoding="utf-8",
+    )
+    found = api._nightly_status(log, datetime(2027, 1, 3, tzinfo=TAIWAN))
+    assert found.copy_result == expected
+    assert "secret" not in found.model_dump_json()

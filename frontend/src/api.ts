@@ -169,10 +169,10 @@ export interface SystemStatus {
   free_bytes: number
   database_bytes: number
   database_changed_at: string
-  backup: { time: string; size: number; overdue: boolean } | null
+  backup: { time: string; size: number; overdue: boolean; count: number; oldest: string } | null
   backup_unavailable: boolean
   parallel_day: number
-  nightly: { result: string; at: string | null; reason: string; overdue: boolean }
+  nightly: { result: string; at: string | null; reason: string; overdue: boolean; copy_result: string }
   tracking: {
     category: string
     periods: number
