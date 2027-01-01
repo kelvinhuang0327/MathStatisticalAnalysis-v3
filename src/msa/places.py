@@ -10,7 +10,7 @@ import fcntl
 import os
 import re
 import shutil
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
@@ -71,7 +71,7 @@ LOCAL = (
         ("msa.db", "msa.db-wal", "msa.db-shm", "msa.db-journal"),
         "唯一的正式資料庫。核對過才會放進來",
     ),
-    Place("data/backup/", ("msa-*.db.gz",), "正式資料庫的備份，只留最新一份"),
+    Place("data/backup/", ("msa-*.db.gz",), "正式資料庫的備份，保留最新 7 份"),
     Place("data/warm/ranking/", ("*.warm",), "排行用的暖機狀態，只算到挑選期終點（階段 10）"),
     Place("data/warm/next/", ("*.warm",), "預測下一期用的暖機狀態，排行不能讀（階段 10）"),
     Place("data/upload/", ("*",), "你放進來的期次檔案。程式只讀，不改也不刪"),
@@ -249,14 +249,18 @@ def publish(finished: Path, destination: Path | None = None) -> None:
     finished.unlink()
 
 
-def publish_backup(finished: Path, name: str, folder: Path | None = None) -> Path:
-    """把核對過的備份放進 data/backup/，放好之後才刪掉前一份。"""
-    if "/" in name or not re.fullmatch(r"msa-.+\.db\.gz", name):
+def publish_backup(
+    finished: Path,
+    name: str,
+    folder: Path | None = None,
+    on_cleanup_error: Callable[[Path, OSError], None] | None = None,
+) -> Path:
+    """放好核對過的備份後，才清理最新七份以外的備份。"""
+    if not re.fullmatch(r"msa-[0-9]{8}-[0-9]{6}\.db\.gz", name):
         raise ValueError(f"備份檔名不合規範：{name}")
     directory = backup_folder() if folder is None else folder
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / name
-    previous = [path for path in directory.glob("msa-*.db.gz") if path != target]
     try:
         os.replace(finished, target)
     except OSError as error:
@@ -273,6 +277,20 @@ def publish_backup(finished: Path, name: str, folder: Path | None = None) -> Pat
             staged.unlink(missing_ok=True)
             raise
         finished.unlink()
-    for old in previous:
-        old.unlink(missing_ok=True)
+    previous = sorted(
+        (
+            path
+            for path in directory.iterdir()
+            if re.fullmatch(r"msa-[0-9]{8}-[0-9]{6}\.db\.gz", path.name) and path.is_file()
+        ),
+        reverse=True,
+    )
+    for old in previous[7:]:
+        if old == target:
+            continue
+        try:
+            old.unlink(missing_ok=True)
+        except OSError as error:
+            if on_cleanup_error is not None:
+                on_cleanup_error(old, error)
     return target
