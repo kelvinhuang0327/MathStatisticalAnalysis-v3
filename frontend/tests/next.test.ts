@@ -138,6 +138,7 @@ beforeEach(() => {
       fixed: 528,
       winners: [{ code: 'B-0001', title: '達標策略', groups: 1 }],
     }),
+    '/api/previous-result?category=B649&groups=5': previous('B649', 5, { strategies: 76, successes: 15 }),
     '/api/previous-result?category=P638': previous('P638', null),
     '/api/previous-result?category=T539': previous('T539', null),
     '/api/history?category=B649': historyPage(
@@ -273,7 +274,12 @@ test('還沒固定的類別引導到系統狀態頁更新', async () => {
 test('上一期結果列出單期數字、固定提醒與達標策略詳情連結', async () => {
   await start('#/next')
   await flushPromises()
+  expect(app.find('.result-panel').text()).toContain('選定 5 組')
+  expect(app.find('.result-panel').text()).toContain('15 / 76')
+  await app.findAll('button').find((button) => button.text() === '查看全部組數')!.trigger('click')
+  await flushPromises()
   const text = app.text()
+  expect(app.find<HTMLInputElement>('input[value="5"]').element.checked).toBe(true)
   expect(text).toContain('上一期結果')
   expect(text).toContain('只有一期，達標多半是碰巧，不能用來挑策略。')
   expect(text).toContain('有成績策略528')
@@ -306,6 +312,28 @@ test('歷期號碼可以展開、找期號與繼續載入，不出現策略成�
   await app.findAll('button').find((button) => button.text() === '載入較早期次')!.trigger('click')
   await flushPromises()
   expect(app.text()).toContain('第 115000118 期')
+})
+
+test('重複查同一期、輸入錯誤後回到最新，號碼都不會消失', async () => {
+  await start('#/next')
+  const panel = () => app.find('.history-panel').text()
+  await app.findAll('button').find((button) => button.text() === '展開歷期號碼')!.trigger('click')
+  await flushPromises()
+  await app.get('#history-period').setValue('100000025')
+  for (let time = 0; time < 2; time += 1) {
+    await app.get('form.history-search').trigger('submit')
+    await flushPromises()
+    expect(panel()).toContain('第 100000025 期')
+  }
+  for (let time = 0; time < 2; time += 1) {
+    await app.findAll('button').find((button) => button.text() === '回到最新')?.trigger('click')
+    await flushPromises()
+    expect(panel()).toContain('第 116000001 期')
+    await app.get('#history-period').setValue('0')
+    await app.get('form.history-search').trigger('submit')
+    await flushPromises()
+    expect(panel()).toContain('請輸入有效期號。')
+  }
 })
 
 test('找不到的歷期號碼說明原因，沒有策略時顯示原因', async () => {

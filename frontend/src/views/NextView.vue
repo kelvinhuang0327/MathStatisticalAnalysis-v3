@@ -226,9 +226,9 @@ async function copy(item: Proposed, key: string) {
   </section>
 
   <NextHistory
+    v-if="problem || data?.category === category"
     :category="category"
-    :groups="requestedGroups"
-    @all-groups="set({ category, groups: null })"
+    :groups="chosenGroups"
   />
 </template>
 

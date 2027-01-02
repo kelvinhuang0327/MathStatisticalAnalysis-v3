@@ -6,11 +6,11 @@ import ProblemNote from './ProblemNote.vue'
 import { percent } from '../format'
 
 const props = defineProps<{ category: string; groups: number | null }>()
-const emit = defineEmits<{ allGroups: [] }>()
 
+const everyGroup = ref(false)
 const resultPath = computed(() => {
   const params = new URLSearchParams({ category: props.category })
-  if (props.groups !== null) params.set('groups', String(props.groups))
+  if (props.groups !== null && !everyGroup.value) params.set('groups', String(props.groups))
   return `/api/previous-result?${params}`
 })
 const result = useRequest<PreviousResultPage>(() => resultPath.value)
@@ -65,22 +65,21 @@ function toggleHistory() {
   historyOpen.value = true
 }
 
-function findPeriod() {
-  const period = Number(periodInput.value)
-  if (!Number.isSafeInteger(period) || period <= 0) {
-    queryError.value = '請輸入有效期號。'
-    pages.value = []
-    return
-  }
+function look(period: number | null) {
   queryError.value = null
+  // 和目前的查詢相同時不會重新讀取，所以不能清掉畫面上的內容。
+  if (query.value.period === period && query.value.before === null) return
   pages.value = []
   query.value = { period, before: null }
 }
 
-function latest() {
-  queryError.value = null
-  pages.value = []
-  query.value = { period: null, before: null }
+function findPeriod() {
+  const period = Number(periodInput.value)
+  if (!Number.isSafeInteger(period) || period <= 0) {
+    queryError.value = '請輸入有效期號。'
+    return
+  }
+  look(period)
 }
 
 function loadMore() {
@@ -110,8 +109,10 @@ const strategyLink = (category: string, groups: number | null, code: string) =>
         <span v-if="result.data.value.groups !== null">選定 {{ result.data.value.groups }} 組。</span>
         <span v-else>全部組數。</span>
       </p>
-      <p v-if="result.data.value.groups !== null" class="actions">
-        <button type="button" class="quiet" @click="emit('allGroups')">查看全部組數</button>
+      <p v-if="groups !== null" class="actions">
+        <button type="button" class="quiet" @click="everyGroup = !everyGroup">
+          {{ everyGroup ? `只看 ${groups} 組` : '查看全部組數' }}
+        </button>
       </p>
       <p class="result-numbers" aria-label="本期號碼">
         <span v-for="number in result.data.value.numbers" :key="number" class="ball">{{ two(number) }}</span>
@@ -155,7 +156,7 @@ const strategyLink = (category: string, groups: number | null, code: string) =>
         <label for="history-period">輸入期號</label>
         <input id="history-period" v-model="periodInput" type="number" min="1" inputmode="numeric" />
         <button type="submit">查找</button>
-        <button v-if="query.period !== null" type="button" class="quiet" @click="latest">
+        <button v-if="query.period !== null || queryError" type="button" class="quiet" @click="look(null)">
           回到最新
         </button>
       </form>
