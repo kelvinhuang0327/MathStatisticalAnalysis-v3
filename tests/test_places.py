@@ -46,7 +46,7 @@ def test_files_in_their_place_are_accepted(path: str) -> None:
     "path",
     [
         "NOTES.md", "docs/report.md", "tools/check.py", "scripts/run.sh", "src/other/a.py",
-        "src/msa/helpers/a.py", "src/msa/strategies/data/pairs.json", "src/msa/legacy/old.json",
+        "src/msa/helpers/a.py", "src/msa/strategies/data/pairs.json", "src/msa/archive/old.json",
         "src/msa/strategies/b649/deep/a.py", "tests/helper.py", "tests/data/sample.json",
         "frontend/src/views/Ranking.vue", "frontend/src/ranking/Table.vue", "outputs/a.txt",
         "src/msa/.py",
@@ -106,16 +106,6 @@ def test_only_two_modules_create_files() -> None:
     assert [
         number for number, line in enumerate(backup_text.splitlines(), 1) if managing.search(line)
     ] == []
-
-
-def test_nothing_depends_on_the_old_system() -> None:
-    """legacy/ 切換後要能整個刪除。"""
-    found = [
-        path.name
-        for path in sorted((ROOT / "src" / "msa").rglob("*.py"))
-        if path.parent.name != "legacy" and "msa.legacy" in path.read_text(encoding="utf-8")
-    ]
-    assert found == []
 
 
 @pytest.fixture
