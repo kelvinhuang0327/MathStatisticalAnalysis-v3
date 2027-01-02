@@ -736,6 +736,34 @@ def _check_restore_from_remote() -> None:
     assert _snapshot(places.DATABASE) == expected
 
 
+def test_restore_from_the_copy_shows_when_it_was_made(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_rclone(tmp_path, monkeypatch)
+    created = backup(now=lambda: datetime(2027, 1, 1, 22, 2, 3, tzinfo=mod.TAIPEI))
+    places.DATABASE.unlink()
+    created.path.unlink()
+    assert main(["run", "--restore"]) == 0
+    shown = capsys.readouterr().out
+    assert "從另存的地方下載的，備份時間 2027-01-01 22:02。請確認是不是最近一次的備份" in shown
+    assert str(tmp_path / "copy-target") not in shown
+
+
+def test_a_local_backup_is_restored_without_asking_the_copy(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_rclone(tmp_path, monkeypatch)
+    created = backup()
+    expected = _snapshot(places.DATABASE)
+    places.DATABASE.unlink()
+    # 目的地有檔名更新、但已經損壞的一份：本機有備份時不能用到它。
+    _seed_remote_backup(tmp_path / "copy-target", "msa-20991231-235959.db.gz")
+    assert main(["run", "--restore"]) == 0
+    shown = capsys.readouterr().out
+    assert created.path.name in shown and "從另存的地方下載" not in shown
+    assert _snapshot(places.DATABASE) == expected
+
+
 def test_restore_failure_explains_without_the_destination(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

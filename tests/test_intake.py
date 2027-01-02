@@ -150,6 +150,16 @@ def test_official_pages_are_read_only_as_far_as_needed() -> None:
     assert max(item.period for item in found) == first + 449
 
 
+def test_a_list_from_old_to_new_is_not_taken_as_nothing_new(home: Path) -> None:
+    first = 114000001
+    many = rows("T539", 450, first)
+    with pytest.raises(IntakeError, match="T539 資料格式和以前不同：期次改成由舊到新排列"):
+        official("T539", first + 440, Site(T539=many[::-1]))
+    # 官方比我們手動輸入的慢一期、或只有一頁時，照常處理。
+    assert len(official("T539", first + 450, Site(T539=many))) == 200
+    assert len(official("T539", first + 99, Site(T539=many[:100][::-1]))) == 100
+
+
 def test_uploading_the_same_file_twice_adds_nothing(home: Path) -> None:
     write("a.csv", "T539", rows("T539", 5))
     write("b.csv", "P638", rows("P638", 3), "cp950")
