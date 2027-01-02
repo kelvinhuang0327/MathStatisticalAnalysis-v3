@@ -9,6 +9,7 @@ from msa import upcoming
 from msa.chance import OUTCOMES
 from msa.groups import pack, pack_outcome
 from msa.periods import BOUNDARIES, closes_at
+from msa.scoring import score_version
 from msa.store import State, Store
 from msa.strategies.lookahead import no_rank_reason
 
@@ -225,5 +226,122 @@ def test_p638_keeps_second_zone(tmp_path: Path) -> None:
         (entry,) = found.entries
         assert entry.numbers == ((1, 2, 3, 4, 5, 6), (7, 8, 9, 10, 11, 12))
         assert entry.seconds == (2, 7)
+    finally:
+        store.close()
+
+
+def test_previous_result_uses_only_the_active_version(tmp_path: Path) -> None:
+    store = Store(tmp_path / "store", create=True)
+    try:
+        outcome = pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)
+        store.add_periods("B649", [(B649_PERIOD, "2099-01-02", outcome)])
+        strategy = store.add_strategy("B649", "alpha_1bet", 1)
+        old = store.add_version(strategy, "v1", "old", {})
+        store.activate(old)
+        old_group = pack("B649", [8, 9, 10, 11, 12, 13])
+        store.add_results(old, [(B649_PERIOD, State.COMPLETE, (old_group,))])
+        assert score_version(store, old) == 1
+
+        active = store.add_version(strategy, "v2", "new", {})
+        store.activate(active)
+        current_group = pack("B649", [1, 2, 3, 4, 5, 6])
+        store.add_results(active, [(B649_PERIOD, State.COMPLETE, (current_group,))])
+        assert score_version(store, active) == 1
+
+        found = upcoming.previous_result(store, "B649")
+        assert (found.strategies, found.successes) == (1, 1)
+    finally:
+        store.close()
+
+
+def test_previous_result_uses_the_latest_period(tmp_path: Path) -> None:
+    store = Store(tmp_path / "store", create=True)
+    try:
+        earlier = pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)
+        latest = pack_outcome("B649", [8, 9, 10, 11, 12, 13], 14)
+        store.add_periods(
+            "B649",
+            [
+                (B649_PERIOD, "2099-01-02", earlier),
+                (B649_PERIOD + 1, "2099-01-03", latest),
+            ],
+        )
+
+        found = upcoming.previous_result(store, "B649")
+        assert (found.period, found.numbers, found.second) == (
+            B649_PERIOD + 1,
+            (8, 9, 10, 11, 12, 13),
+            14,
+        )
+    finally:
+        store.close()
+
+
+def test_history_full_page_has_no_more_and_is_newest_first(tmp_path: Path) -> None:
+    store = Store(tmp_path / "store", create=True)
+    try:
+        outcome = pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)
+        periods = [
+            (B649_PERIOD + offset, "2099-01-02", outcome)
+            for offset in range(upcoming.HISTORY_PAGE_SIZE)
+        ]
+        store.add_periods("B649", periods)
+
+        found = upcoming.history(store, "B649")
+        assert len(found.records) == upcoming.HISTORY_PAGE_SIZE
+        assert found.more is False
+        assert found.records[0].period == B649_PERIOD + upcoming.HISTORY_PAGE_SIZE - 1
+        assert found.records[-1].period == B649_PERIOD
+    finally:
+        store.close()
+
+
+def test_previous_result_does_not_show_a_gap_period(tmp_path: Path) -> None:
+    store = Store(tmp_path / "store", create=True)
+    try:
+        outcome = pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)
+        bounds = BOUNDARIES["B649"]
+        store.add_periods(
+            "B649",
+            [
+                (bounds.selection_end, "2099-01-02", outcome),
+                (bounds.gap_end, "2099-01-03", outcome),
+            ],
+        )
+
+        found = upcoming.previous_result(store, "B649")
+        assert found.period is None
+        assert found.message == "還沒有切換後的期次。"
+    finally:
+        store.close()
+
+
+def test_previous_result_sizes_count_only_active_strategies(tmp_path: Path) -> None:
+    store = Store(tmp_path / "store", create=True)
+    try:
+        active_strategy = store.add_strategy("B649", "active_2bet", 2)
+        active_version = store.add_version(active_strategy, "v1", "active", {})
+        store.activate(active_version)
+        inactive_strategy = store.add_strategy("B649", "inactive_3bet", 3)
+        store.add_version(inactive_strategy, "v1", "inactive", {})
+
+        found = upcoming.previous_result(store, "B649")
+        assert found.sizes == ((2, 1),)
+    finally:
+        store.close()
+
+
+def test_history_period_lookup_is_scoped_to_its_category(tmp_path: Path) -> None:
+    store = Store(tmp_path / "store", create=True)
+    try:
+        period = 116000001
+        b649 = pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)
+        t539 = pack_outcome("T539", [8, 9, 10, 11, 12])
+        store.add_periods("B649", [(period, "2099-01-02", b649)])
+        store.add_periods("T539", [(period, "2099-01-02", t539)])
+
+        found = upcoming.history(store, "B649", period=period)
+        assert found.records[0].numbers == (1, 2, 3, 4, 5, 6)
+        assert found.records[0].second == 7
     finally:
         store.close()
