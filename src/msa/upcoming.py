@@ -8,10 +8,10 @@ from typing import NamedTuple
 from msa.chance import OUTCOMES, exact_ways, random_chance, shape_of
 from msa.groups import unpack
 from msa.naming import title
-from msa.periods import closes_at
+from msa.periods import Phase, closes_at
 from msa.ranking import Window, baseline_of, periods_of
 from msa.rules import rule_for
-from msa.store import State, Store, decode
+from msa.store import FIXED_AHEAD, State, Store, decode
 from msa.strategies.lookahead import no_rank_reason
 
 DEFAULT_GROUPS = 5
@@ -69,6 +69,225 @@ class Plan(NamedTuple):
     groups: int | None
     skipped: dict[str, int]
     entries: tuple[Entry, ...]
+
+
+class Draw(NamedTuple):
+    period: int
+    date: str
+    numbers: tuple[int, ...]
+    second: int | None
+
+
+class History(NamedTuple):
+    category: str
+    records: tuple[Draw, ...]
+    more: bool
+    found: bool | None
+    message: str | None
+
+
+class ResultStrategy(NamedTuple):
+    code: str
+    title: str
+    groups: int
+
+
+class PreviousResult(NamedTuple):
+    category: str
+    period: int | None
+    date: str | None
+    numbers: tuple[int, ...]
+    second: int | None
+    groups: int | None
+    sizes: tuple[SizeCount, ...]
+    strategies: int
+    successes: int
+    rate: float | None
+    expected: float | None
+    fixed: int
+    missing: int
+    missing_reasons: dict[str, int]
+    winners: tuple[ResultStrategy, ...]
+    message: str | None
+
+
+HISTORY_PAGE_SIZE = 50
+
+
+def history(
+    store: Store,
+    category: str,
+    *,
+    before: int | None = None,
+    period: int | None = None,
+) -> History:
+    """只讀期次與號碼；這條路徑不查任何策略資料。"""
+    if period is not None:
+        row = store.db.execute(
+            "SELECT period,date,outcome FROM period WHERE category=? AND period=?",
+            (category, period),
+        ).fetchone()
+        if row is None:
+            return History(category, (), False, False, f"找不到 {category} 第 {period} 期。")
+        number, day, outcome = row
+        numbers, second = unpack(int(outcome))
+        return History(category, (Draw(int(number), str(day), numbers, second),), False, True, None)
+
+    rows = store.db.execute(
+        "SELECT period,date,outcome FROM period WHERE category=? "
+        "AND (? IS NULL OR period<?) ORDER BY period DESC LIMIT ?",
+        (category, before, before, HISTORY_PAGE_SIZE + 1),
+    ).fetchall()
+    records = tuple(
+        Draw(int(number), str(day), *unpack(int(outcome)))
+        for number, day, outcome in rows[:HISTORY_PAGE_SIZE]
+    )
+    message = "還沒有可查的期次。" if not records else None
+    return History(category, records, len(rows) > HISTORY_PAGE_SIZE, None, message)
+
+
+def previous_result(
+    store: Store,
+    category: str,
+    groups: int | None = None,
+    *,
+    period: int | None = None,
+) -> PreviousResult:
+    """只提供切換後期次的事前固定成績。"""
+    if period is None:
+        draw = store.db.execute(
+            "SELECT period,date,outcome FROM period WHERE category=? AND phase=? "
+            "ORDER BY period DESC LIMIT 1",
+            (category, Phase.AFTER),
+        ).fetchone()
+    else:
+        draw = store.db.execute(
+            "SELECT period,date,outcome,phase FROM period WHERE category=? AND period=?",
+            (category, period),
+        ).fetchone()
+        if draw is None:
+            raise LookupError(f"找不到 {category} 第 {period} 期。")
+        if draw[3] != Phase.AFTER:
+            raise ValueError("只提供切換後期次的成績。")
+        draw = draw[:3]
+
+    available_rows = store.db.execute(
+        "SELECT s.groups,count(*) FROM strategy s JOIN version v ON v.strategy=s.id "
+        "WHERE s.category=? AND v.active=1 GROUP BY s.groups ORDER BY s.groups",
+        (category,),
+    ).fetchall()
+    sizes = tuple(SizeCount(int(size), int(count)) for size, count in available_rows)
+    chosen = groups
+
+    if draw is None:
+        return PreviousResult(
+            category,
+            None,
+            None,
+            (),
+            None,
+            chosen,
+            sizes,
+            0,
+            0,
+            None,
+            None,
+            0,
+            0,
+            {},
+            (),
+            "還沒有切換後的期次。",
+        )
+
+    number, day, outcome = draw
+    numbers, second = unpack(int(outcome))
+    if not sizes:
+        return PreviousResult(
+            category,
+            int(number),
+            str(day),
+            numbers,
+            second,
+            chosen,
+            sizes,
+            0,
+            0,
+            None,
+            None,
+            0,
+            0,
+            {},
+            (),
+            "這個類別目前沒有啟用中的策略。",
+        )
+
+    # Score values are limited to this one post-switch period. FIXED_AHEAD is
+    # reported separately so users can see how many strategies were fixed in advance.
+    group_filter = "" if chosen is None else " AND s.groups=?"
+    parameters: tuple[object, ...] = (category, number, Phase.AFTER)
+    if chosen is not None:
+        parameters += (chosen,)
+    rows = store.db.execute(
+        f"SELECT s.code,s.name,s.groups,CASE WHEN {FIXED_AHEAD} THEN 1 ELSE 0 END AS fixed,"
+        "c.success,c.ways "
+        "FROM period p JOIN strategy s ON s.category=p.category "
+        "JOIN version v ON v.strategy=s.id AND v.active=1 "
+        "LEFT JOIN result r ON r.version=v.id AND r.period=p.period "
+        "LEFT JOIN score c ON c.version=v.id AND c.period=p.period "
+        f"WHERE p.category=? AND p.period=? AND p.phase=?{group_filter} "
+        "ORDER BY s.code",
+        parameters,
+    ).fetchall()
+    scored_rows = [row for row in rows if row[4] is not None]
+    successes = sum(int(row[4]) for row in scored_rows)
+    expected = (
+        sum(int(row[5]) for row in scored_rows) / len(scored_rows) / OUTCOMES[category]
+        if scored_rows
+        else None
+    )
+    fixed = sum(int(row[3]) for row in rows)
+    no_fixed = sum(not int(row[3]) for row in rows if row[4] is None)
+    no_score = sum(bool(row[3]) for row in rows if row[4] is None)
+    reasons = {}
+    if no_fixed:
+        reasons["沒有事前固定的組合"] = no_fixed
+    if no_score:
+        reasons["有事前固定的組合，但沒有成績"] = no_score
+    winners = tuple(
+        ResultStrategy(str(code), title(category, str(name)), int(size))
+        for code, name, size, _is_fixed, success, _ways in rows
+        if success is not None and success
+    )
+    active = len(rows)
+    strategies = len(scored_rows)
+    rate = successes / strategies if strategies else None
+    message = None
+    if not active:
+        message = (
+            f"{chosen} 組沒有啟用中的策略。"
+            if chosen is not None
+            else "這個類別目前沒有啟用中的策略。"
+        )
+    elif not strategies:
+        message = "這一期沒有可用成績。"
+    return PreviousResult(
+        category,
+        int(number),
+        str(day),
+        numbers,
+        second,
+        chosen,
+        sizes,
+        strategies,
+        successes,
+        rate,
+        expected,
+        fixed,
+        active - strategies,
+        reasons,
+        winners,
+        message,
+    )
 
 
 def levels(store: Store, category: str) -> Levels:

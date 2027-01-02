@@ -198,6 +198,10 @@ def fill() -> int:
         return 130
     for problem in finished.problems:
         print(problem, file=sys.stderr)
+    if finished.failures:
+        print("失敗原因：")
+        for line in finished.failures:
+            print(f"  {line}")
     print("沒有缺少的期數。" if not finished.total else "補算完成。")
     for line in _ahead_lines():
         print(line)

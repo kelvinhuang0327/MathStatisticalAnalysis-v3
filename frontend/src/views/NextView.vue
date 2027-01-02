@@ -5,6 +5,7 @@ import { useRequest, type NextPage, type Proposed } from '../api'
 import ChoiceRow from '../components/ChoiceRow.vue'
 import GainValue from '../components/GainValue.vue'
 import GroupLevels from '../components/GroupLevels.vue'
+import NextHistory from '../components/NextHistory.vue'
 import ProblemNote from '../components/ProblemNote.vue'
 import { moment, percent } from '../format'
 import { useQuery } from '../page'
@@ -223,6 +224,12 @@ async function copy(item: Proposed, key: string) {
       瀏覽器不允許複製。請直接選取上面的號碼。
     </p>
   </section>
+
+  <NextHistory
+    v-if="problem || data?.category === category"
+    :category="category"
+    :groups="chosenGroups"
+  />
 </template>
 
 <style scoped>

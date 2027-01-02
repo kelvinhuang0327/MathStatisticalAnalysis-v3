@@ -135,6 +135,40 @@ export interface NextPage {
   proposals: Proposed[]
 }
 
+export interface DrawNumber {
+  period: number
+  date: string
+  numbers: number[]
+  second: number | null
+}
+
+export interface HistoryPage {
+  category: string
+  records: DrawNumber[]
+  more: boolean
+  found: boolean | null
+  message: string | null
+}
+
+export interface PreviousResultPage {
+  category: string
+  period: number | null
+  date: string | null
+  numbers: number[]
+  second: number | null
+  groups: number | null
+  sizes: GroupCount[]
+  strategies: number
+  successes: number
+  rate: number | null
+  expected: number | null
+  fixed: number
+  missing: number
+  missing_reasons: Record<string, number>
+  winners: { code: string; title: string; groups: number }[]
+  message: string | null
+}
+
 export interface Backfill {
   running: boolean
   stopping: boolean

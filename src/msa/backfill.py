@@ -9,13 +9,14 @@ import os
 import shutil
 import signal
 import threading
-from collections import defaultdict
-from collections.abc import Callable, Generator, Iterator, Sequence
+import time
+from collections import defaultdict, deque
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import closing
-from itertools import batched
+from contextlib import closing, suppress
 from multiprocessing import get_context
+from multiprocessing.context import BaseContext
 from multiprocessing.synchronize import Event
 from pathlib import Path
 from typing import NamedTuple
@@ -33,8 +34,21 @@ WORKERS = 4
 PERIODS_PER_PIECE = 250  # 有些策略要先暖機半分鐘，一份工作太小會一直重新暖機
 PIECES_PER_WORKER = 8  # 策略會記住算過的東西，換新的程序才會釋放記憶體
 NEEDED_BYTES = 1_000_000_000
+STALL_SECONDS = 600.0  # 超過這麼久沒有任何一份工作完成，就重開計算程序並跳過卡住的
+MAX_STALLS = 3  # 連續這麼多次沒有任何進度，就停止補算
+RETRY_BUDGET_FACTOR = 3  # 單獨重試的總時間上限是單次上限的幾倍
+_TERMINATE_GRACE = 0.2
+MAX_FAILURE_LINES = 20
 
 _SEALED = ",".join(f"'{phase}'" for phase in sorted(SEALED))
+
+
+def _duration_text(seconds: float) -> str:
+    if seconds >= 60 and seconds % 60 == 0:
+        return f"{int(seconds // 60)} 分鐘"
+    if seconds >= 60:
+        return f"{seconds / 60:g} 分鐘"
+    return f"{seconds:g} 秒"
 
 
 class BackfillError(Exception):
@@ -43,6 +57,7 @@ class BackfillError(Exception):
 
 class Member(NamedTuple):
     version: int
+    code: str
     name: str
     groups: int
     missing: frozenset[int]  # 可能包含還沒有實際結果的下一期
@@ -57,17 +72,26 @@ class Piece(NamedTuple):
     periods: tuple[int, ...]
 
 
+class Failure(NamedTuple):
+    category: str
+    code: str
+    period: int
+    error: str
+
+
 class Computed(NamedTuple):
     results: dict[int, list[Result]]
     scores: dict[int, list[Score]]
     problems: list[str]
     ahead: tuple[Awaited, dict[int, Result]] | None  # 下一期，以及每個版本的組合
+    failures: tuple[Failure, ...] = ()
 
 
 class Progress(NamedTuple):
     done: int
     total: int
     problems: tuple[str, ...]
+    failures: tuple[str, ...] = ()
 
 
 def unregistered(store: Store, category: str) -> list[str]:
@@ -161,11 +185,11 @@ def _members(store: Store, category: str) -> Iterator[Member]:
         )
     }
     active = store.db.execute(
-        "SELECT v.id,s.name,s.groups FROM version v JOIN strategy s ON s.id=v.strategy "
+        "SELECT v.id,s.code,s.name,s.groups FROM version v JOIN strategy s ON s.id=v.strategy "
         "WHERE v.active=1 AND s.category=? ORDER BY s.name",
         (category,),
     ).fetchall()
-    for version, name, groups in active:
+    for version, code, name, groups in active:
         have = store.db.execute("SELECT period FROM result WHERE version=?", (version,))
         absent = wanted - {period for (period,) in have}
         if target and target.open and not behind and version not in fixed:
@@ -182,7 +206,7 @@ def _members(store: Store, category: str) -> Iterator[Member]:
             period, state, blob = last
             kept = tuple(decode([blob], groups)[0].tolist()) if blob else ()
             stored = (period, State(state), kept)
-        yield Member(version, name, groups, frozenset(absent), stored)
+        yield Member(version, code, name, groups, frozenset(absent), stored)
 
 
 def plan(store: Store, category: str) -> tuple[list[Piece], list[str]]:
@@ -250,12 +274,37 @@ def judge(groups: int, picked: tuple[int, ...] | Exception) -> tuple[State, tupl
             return State.COMPLETE, picked
 
 
+def _failure_text(error: Exception) -> str:
+    detail = " ".join(str(error).split())
+    return f"{type(error).__name__}：{detail}" if detail else type(error).__name__
+
+
+def _format_failures(counts: Mapping[tuple[str, str, str], tuple[int, int]]) -> tuple[str, ...]:
+    ordered = sorted(
+        counts.items(), key=lambda item: (item[0][0], item[0][1], item[1][1], item[0][2])
+    )
+    lines = [
+        f"{category} {code}：失敗 {count} 期（第 {first} 期起）：{error}"
+        for (category, code, error), (count, first) in ordered[:MAX_FAILURE_LINES]
+    ]
+    extra = len(ordered) - MAX_FAILURE_LINES
+    if extra > 0:
+        lines.append(f"另有 {extra} 項")
+    return tuple(lines)
+
+
 def _results(
     history: History, category: str, members: Sequence[Member], period: int
-) -> Iterator[tuple[Member, Result]]:
+) -> Iterator[tuple[Member, Result, str | None]]:
     strategies: list[Strategy] = [find(category, member.name) for member in members]
     for member, picked in zip(members, pick_all(strategies, *history.before(period)), strict=True):
-        yield member, (period, *judge(member.groups, picked))
+        state, groups = judge(member.groups, picked)
+        reason = (
+            _failure_text(picked)
+            if state is State.FAILED and isinstance(picked, Exception)
+            else None
+        )
+        yield member, (period, state, groups), reason
 
 
 def compute(
@@ -266,12 +315,13 @@ def compute(
 ) -> Computed:
     """算一份工作並計分。要求停止時，交回已經算好的部分。"""
     problems = []
+    failures: list[Failure] = []
     trusted = []
     for member in piece.members:
         if stopped():
             break
         if member.stored:
-            ((_, again),) = _results(history, piece.category, [member], member.stored[0])
+            ((_, again, _),) = _results(history, piece.category, [member], member.stored[0])
             if again != member.stored:
                 problems.append(f"{piece.category} {member.name}：重算的結果和存好的不同，沒有補算")
                 continue
@@ -282,7 +332,9 @@ def compute(
         if stopped():
             break
         members = [member for member in trusted if period in member.missing]
-        for member, result in _results(history, piece.category, members, period):
+        for member, result, reason in _results(history, piece.category, members, period):
+            if reason is not None:
+                failures.append(Failure(piece.category, member.code, period, reason))
             if period in history.outcomes:
                 results[member.version].append(result)
             else:
@@ -292,7 +344,13 @@ def compute(
         played = [(period, groups) for period, state, groups in rows if state is State.COMPLETE]
         scores[version] = score_periods(history.outcomes, played, known) if played else []
     target = history.awaited
-    return Computed(dict(results), scores, problems, (target, fixed) if target and fixed else None)
+    return Computed(
+        dict(results),
+        scores,
+        problems,
+        (target, fixed) if target and fixed else None,
+        tuple(failures),
+    )
 
 
 _worker_store: Store
@@ -320,11 +378,12 @@ def _write(store: Store, computed: Computed) -> tuple[int, list[str]]:
     """寫入一份，回傳（幾筆、要告訴使用者的問題）。"""
     count = sum(map(len, computed.results.values()))
     problems = []
-    with store.writing():
-        for version, results in computed.results.items():
-            store.add_results(version, results)
-            store.add_scores(version, computed.scores[version])
-            problems += _differences(store, version, min(result[0] for result in results))
+    if computed.results:
+        with store.writing():
+            for version, results in computed.results.items():
+                store.add_results(version, results)
+                store.add_scores(version, computed.scores[version])
+                problems += _differences(store, version, min(result[0] for result in results))
     if computed.ahead:
         target, fixed = computed.ahead
         count += len(fixed)
@@ -390,55 +449,188 @@ def _run(
         pieces += found
         problems += unknown
     done, total = 0, sum(len(member.missing) for piece in pieces for member in piece.members)
+    failure_counts: dict[tuple[str, str, str], tuple[int, int]] = {}
     progress = Progress(done, total, tuple(problems))
     report(progress)
     with closing(_computed(pieces, stop)) as finished:
         for computed in finished:
             count, found = _write(store, computed)
             done += count
+            for failure in computed.failures:
+                key = (failure.category, failure.code, failure.error)
+                prev_count, prev_first = failure_counts.get(key, (0, failure.period))
+                failure_counts[key] = (prev_count + 1, min(prev_first, failure.period))
             problems += [each for each in computed.problems + found if each not in problems]
-            progress = Progress(done, total, tuple(problems))
+            progress = Progress(done, total, tuple(problems), _format_failures(failure_counts))
             report(progress)
     return progress
 
 
+def _kill_pool(pool: ProcessPoolExecutor, stopping: Event) -> None:
+    """真正結束所有計算程序與管理執行緒，避免離開或程式結束時永遠等待。"""
+    stopping.set()
+    processes = list((getattr(pool, "_processes", None) or {}).values())
+    manager = getattr(pool, "_executor_manager_thread", None)
+    pool.shutdown(wait=False, cancel_futures=True)
+    for proc in processes:
+        with suppress(OSError):
+            proc.terminate()
+    deadline = time.monotonic() + _TERMINATE_GRACE
+    for proc in processes:
+        remaining = max(0.0, deadline - time.monotonic())
+        proc.join(remaining)
+    for proc in processes:
+        if proc.is_alive():
+            with suppress(OSError):
+                proc.kill()
+    for proc in processes:
+        proc.join(timeout=5)
+    if manager is not None:
+        manager.join(timeout=5)
+
+
+def _run_batch(
+    batch: Sequence[Piece],
+    workers: int,
+    stop: threading.Event,
+    context: BaseContext,
+    limit: float,
+) -> Generator[Computed, None, tuple[bool, bool, list[Piece], list[Piece]]]:
+    """跑一批工作。回傳（有進度、逾時卡住、沒開始的工作、可能卡住的工作）。"""
+    stopping = context.Event()
+    pool = ProcessPoolExecutor(workers, context, _start_worker, (places.DATABASE, stopping))
+    killed = False
+    made_progress = False
+    stalled = False
+    in_flight: list[Piece] = []
+    unstarted: list[Piece] = []
+    max_in_flight = workers * 2 if workers > 1 else 1
+    try:
+        running: dict[Future[Computed], Piece] = {}
+        waiting = deque(batch)
+        last_progress = time.monotonic()
+        while True:
+            while len(running) < max_in_flight and waiting and not stop.is_set():
+                piece = waiting.popleft()
+                running[pool.submit(_compute_in_worker, piece)] = piece
+            if not running:
+                break
+            remaining = last_progress + limit - time.monotonic()
+            if remaining <= 0:
+                stalled = True
+                not_started: list[Piece] = []
+                for future, piece in list(running.items()):
+                    if future.cancel():
+                        not_started.append(piece)
+                    else:
+                        in_flight.append(piece)
+                # 計算程序照順序拿工作，所以只有最前面幾份真的在算，後面的只是在排隊。
+                unstarted = in_flight[workers:] + not_started + list(waiting)
+                in_flight = in_flight[:workers]
+                _kill_pool(pool, stopping)
+                killed = True
+                break
+            finished, _ = wait(running, timeout=min(1.0, remaining), return_when=FIRST_COMPLETED)
+            if stop.is_set():
+                stopping.set()
+            if finished:
+                last_progress = time.monotonic()
+                made_progress = True
+                for future in finished:
+                    running.pop(future)
+                    yield future.result()
+    except BrokenProcessPool:
+        _kill_pool(pool, stopping)
+        killed = True
+        raise BackfillError("計算程序中途結束。已經寫入的都保留，重新執行會接續。") from None
+    except BaseException:
+        _kill_pool(pool, stopping)
+        killed = True
+        raise
+    finally:
+        if not killed:
+            pool.shutdown(wait=True)
+    return made_progress, stalled, unstarted, in_flight
+
+
+def _skip_messages(pieces: Sequence[Piece], reason: str) -> list[str]:
+    return [
+        f"{piece.category} {member.code}：{reason}" for piece in pieces for member in piece.members
+    ]
+
+
 def _computed(pieces: Sequence[Piece], stop: threading.Event) -> Generator[Computed]:
-    """用多個程序計算，算好一份就交回一份。
+    """用多個程序計算，算好一份就交回一份；卡住時先把其他做完，最後單獨重試。
 
     程序算久了記憶體會變多，所以每批換一組新的。不用 max_tasks_per_child：
     Python 3.13 在換程序時可能漏補新的，工作就會停住不動。
     """
     context = get_context("spawn")
-    stopping = context.Event()
-    for batch in batched(pieces, WORKERS * PIECES_PER_WORKER, strict=False):
+    pending = deque(pieces)
+    suspects: list[Piece] = []
+    stall_streak = 0
+    batch_size = WORKERS * PIECES_PER_WORKER
+    while pending and not stop.is_set():
+        batch = [pending.popleft() for _ in range(min(batch_size, len(pending)))]
+        made_progress, stalled, unstarted, in_flight = yield from _run_batch(
+            batch, WORKERS, stop, context, STALL_SECONDS
+        )
+        if made_progress:
+            stall_streak = 0
+        if stalled:
+            stall_streak += 1
+            suspects.extend(in_flight)
+            for piece in reversed(unstarted):
+                pending.appendleft(piece)
+            if stall_streak >= MAX_STALLS:
+                yield Computed(
+                    {},
+                    {},
+                    [
+                        f"計算卡住：連續 {MAX_STALLS} 次超過 {_duration_text(STALL_SECONDS)}"
+                        "沒有任何進度，停止補算。已寫入的都保留，下次更新會再試。"
+                    ],
+                    None,
+                )
+                return
+
+    if not suspects or stop.is_set():
+        return
+
+    retry_budget = STALL_SECONDS * RETRY_BUDGET_FACTOR
+    retry_deadline = time.monotonic() + retry_budget
+    limit_text = _duration_text(STALL_SECONDS)
+    budget_text = _duration_text(retry_budget)
+    for index, piece in enumerate(suspects):
         if stop.is_set():
-            return
-        with ProcessPoolExecutor(
-            WORKERS, context, _start_worker, (places.DATABASE, stopping)
-        ) as pool:
-            try:
-                running: set[Future[Computed]] = set()
-                waiting = iter(batch)
-                while True:
-                    while len(running) < WORKERS * 2 and not stop.is_set():
-                        if (piece := next(waiting, None)) is None:
-                            break
-                        running.add(pool.submit(_compute_in_worker, piece))
-                    if not running:
-                        break
-                    finished, running = wait(running, timeout=1, return_when=FIRST_COMPLETED)
-                    if stop.is_set():
-                        stopping.set()
-                    for future in finished:
-                        yield future.result()
-            except BrokenProcessPool:
-                raise BackfillError(
-                    "計算程序中途結束。已經寫入的都保留，重新執行會接續。"
-                ) from None
-            except BaseException:
-                stopping.set()
-                pool.shutdown(wait=False, cancel_futures=True)
-                raise
+            break
+        budget_left = retry_deadline - time.monotonic()
+        if budget_left <= 0:
+            yield Computed(
+                {},
+                {},
+                _skip_messages(suspects[index:], f"單獨重試已達 {budget_text}上限，這次先跳過"),
+                None,
+            )
+            break
+        _, stalled, _, _ = yield from _run_batch(
+            [piece], 1, stop, context, min(STALL_SECONDS, budget_left)
+        )
+        if stalled:
+            if budget_left < STALL_SECONDS and time.monotonic() >= retry_deadline:
+                yield Computed(
+                    {},
+                    {},
+                    _skip_messages(suspects[index:], f"單獨重試已達 {budget_text}上限，這次先跳過"),
+                    None,
+                )
+                break
+            yield Computed(
+                {},
+                {},
+                _skip_messages([piece], f"算了 {limit_text}還沒有完成，這次先跳過"),
+                None,
+            )
 
 
 class Runner:

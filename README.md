@@ -168,7 +168,7 @@ MSA_VERIFY=2 uv run --frozen pytest tests/test_strategies_real.py
 | `frontend/src/views/` | `*View.vue` | 一個畫面一個檔案 |
 | `frontend/src/components/` | `*.vue` | 畫面共用的元件與策略詳情抽屜 |
 | `frontend/tests/` | `*.test.ts` | 畫面測試 |
-| `tests/` | `test_*.py`、`public_safety.py`、`reference.py` | 後端測試、推送前檢查，以及獨立的核對程式 |
+| `tests/` | `test_*.py`、`public_safety.py`、`reference.py`、`stuck.py` | 後端測試、推送前檢查，以及獨立的核對程式 |
 | `data/` | `msa.db`、`msa.db-wal`、`msa.db-shm`、`msa.db-journal` | 唯一的正式資料庫。核對過才會放進來 |
 | `data/backup/` | `msa-*.db.gz` | 正式資料庫的備份，保留最新 7 份 |
 | `data/warm/ranking/` | `*.warm` | 排行用的暖機狀態，只算到挑選期終點（階段 10） |
