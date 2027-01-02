@@ -171,9 +171,6 @@ MSA_VERIFY=2 uv run --frozen pytest tests/test_strategies_real.py
 | `tests/` | `test_*.py`、`public_safety.py`、`reference.py`、`stuck.py` | 後端測試、推送前檢查，以及獨立的核對程式 |
 | `data/` | `msa.db`、`msa.db-wal`、`msa.db-shm`、`msa.db-journal` | 唯一的正式資料庫。核對過才會放進來 |
 | `data/backup/` | `msa-*.db.gz` | 正式資料庫的備份，保留最新 7 份 |
-| `data/warm/ranking/` | `*.warm` | 排行用的暖機狀態，只算到挑選期終點（階段 10） |
-| `data/warm/next/` | `*.warm` | 預測下一期用的暖機狀態，排行不能讀（階段 10） |
 | `data/upload/` | 不限 | 你放進來的期次檔案。程式只讀，不改也不刪 |
 | `work/backfill/` | 程式自己的暫存 | 補算缺少的期數 |
 | `work/backup/` | 程式自己的暫存 | 備份與還原正式資料庫 |
-| `work/import/` | 程式自己的暫存 | 轉入等待匯入的結果（階段 12） |

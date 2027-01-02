@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from msa import backfill as core
-from msa import places
+from msa import intake, places
 from msa.api import create_app
 from msa.backfill import Runner
 from msa.cli import main
@@ -443,6 +443,60 @@ def test_incomplete_http_response_is_connection_failure() -> None:
 
     with pytest.raises(IntakeError, match="連不上官方網站"):
         official("T539", 115000001, fail)
+
+
+def test_download_rejects_a_short_http_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Response:
+        length = 20
+        sent = False
+
+        def __enter__(self) -> "Response":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def read1(self, size: int) -> bytes:
+            if not self.sent:
+                self.sent = True
+                return b"truncated"
+            return b""
+
+    monkeypatch.setattr(intake, "urlopen", lambda *args, **kwargs: Response())
+    with pytest.raises(IncompleteRead) as raised:
+        intake._download("https://example.invalid/fixture")
+    assert raised.value.partial == b"truncated"
+    assert raised.value.expected == 20
+
+
+def test_year_end_gap_of_seven_days_is_still_accepted() -> None:
+    assert follows("T539", (115000999, "2026-12-31"), (116000001, "2027-01-07"))
+
+
+def test_an_unstored_older_period_does_not_create_a_new_gap(tmp_path: Path) -> None:
+    store = Store(tmp_path / "store", create=True)
+    try:
+        last = BOUNDARIES["T539"].gap_end + 1
+        outcome = pack_outcome("T539", [1, 2, 3, 4, 5])
+        store.add_periods("T539", [(last, "2026-01-02", outcome)])
+        older = Found("T539", last - 1, "2026-01-01", outcome, MANUAL)
+
+        found = intake.compare(store, "T539", [older])
+        assert found.new == ()
+        assert found.gap is None
+    finally:
+        store.close()
+
+
+def test_a_draw_on_the_current_date_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FixedDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return cls(2026, 1, 1)
+
+    monkeypatch.setattr(intake, "date", FixedDate)
+    found = check("T539", 115000001, "2026-01-01", [1, 2, 3, 4, 5], None, MANUAL)
+    assert found.date == "2026-01-01"
 
 
 def test_sigint_during_intake_is_clean_and_rerunnable(tmp_path: Path) -> None:
