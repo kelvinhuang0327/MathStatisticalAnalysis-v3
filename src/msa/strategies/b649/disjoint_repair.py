@@ -162,6 +162,7 @@ class BigLottoAprioriDisjointRepairAdapter(_BigLottoDisjointRepairAdapter):
     parent_strategy_id = "legacy_biglotto__predict_biglotto_apriori__cda690ae84c2"
     parent_adapter_type = BigLottoAprioriPredictorAdapter
     native_ticket_count = 7
+    minimum_native_ticket_count = 2
 
 
 class BigLottoTestPceDisjointRepairAdapter(_BigLottoDisjointRepairAdapter):

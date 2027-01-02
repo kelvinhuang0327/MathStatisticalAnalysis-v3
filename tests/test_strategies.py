@@ -18,13 +18,18 @@ from msa.chance import exact_ways
 from msa.groups import SHAPES, is_valid, pack, unpack
 from msa.strategies import BEST_LAYOUT, LAYOUT, Strategy, find, pick_all, pick_selection
 from msa.strategies.b649 import switch_r9
+from msa.strategies.b649.apriori import BigLottoAprioriPredictorAdapter
+from msa.strategies.b649.disjoint_repair import BigLottoAprioriDisjointRepairAdapter
 from msa.strategies.b649.stream_consensus import MEMBER_NAMES, StreamConsensus
+from msa.strategies.b649.wave12 import BigLottoNegativeSelectionBiglottoAdapter
 from msa.strategies.base import (
     Draw,
     InsufficientHistory,
+    InvalidOutput,
     LotteryType,
     NoGroups,
     Numbers,
+    PortfolioBetAdapter,
     RejectPrediction,
     StrategyError,
     Target,
@@ -853,6 +858,29 @@ def test_too_few_periods_is_warm_up(history: dict[str, tuple[Draw, ...]]) -> Non
                 rows = history[category][: strategy.min_history - 1]
                 with pytest.raises(InsufficientHistory):
                     strategy.pick(rows, Target("999000001", "2099-01-01"))
+
+
+@pytest.mark.parametrize(
+    ("adapter", "least"),
+    [
+        (BigLottoNegativeSelectionBiglottoAdapter, 6),
+        (BigLottoAprioriPredictorAdapter, 2),
+        (BigLottoAprioriDisjointRepairAdapter, 2),
+    ],
+)
+def test_fewer_groups_than_registered_is_not_a_failure(
+    adapter: type[PortfolioBetAdapter], least: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """原本的程式允許這幾個方法少出幾組。這種期次是「組數不同」，不是「失敗」。"""
+    strategy = adapter()
+    source = getattr(strategy, "_parent", strategy)
+    rows = (Draw("1", "2000-01-01", (1, 2, 3, 4, 5, 6)),)
+    groups = tuple(tuple(range(6 * i + 1, 6 * i + 7)) for i in range(least))
+    monkeypatch.setattr(type(source), "_predict_all", lambda *_: groups)
+    assert len(strategy.run(rows, LotteryType.BIG_LOTTO)) == least
+    monkeypatch.setattr(type(source), "_predict_all", lambda *_: groups[1:])
+    with pytest.raises(InvalidOutput):
+        strategy.run(rows, LotteryType.BIG_LOTTO)
 
 
 def test_module_layout_matches_the_categories() -> None:

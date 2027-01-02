@@ -814,6 +814,7 @@ class BigLottoNegativeSelectionBiglottoAdapter(PortfolioBetAdapter):
     min_history = 1
     supported_lottery_types = (LotteryType.BIG_LOTTO,)
     native_ticket_count = 8
+    minimum_native_ticket_count = 6
 
     def _predict_all(
         self,
