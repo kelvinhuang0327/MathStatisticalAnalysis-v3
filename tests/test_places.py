@@ -70,14 +70,16 @@ def test_names_do_not_carry_dates_or_revisions(path: str) -> None:
 def test_only_known_local_files_are_accepted() -> None:
     known = [
         "data/msa.db", "data/msa.db-wal", "data/backup/msa-20270101.db.gz", "data/upload/期次.csv",
-        "data/warm/ranking/12.warm", "work/backfill/msa.db", "work/backfill/lock",
+        "work/backfill/msa.db", "work/backfill/lock",
         "work/backup/copy.db", "work/backup/lock",
         ".venv/bin/python", "frontend/node_modules/a/b.js", "src/msa/__pycache__/a.pyc",
         ".DS_Store", ".claude/worktrees/a/README.md",
     ]  # fmt: skip
     assert stray(known) == []
     unknown = [
-        "data/copy.db", "data/msa.db.bak", "data/old/msa.db", "data/warm/12.warm", "work/test.db",
+        "data/copy.db", "data/msa.db.bak", "data/old/msa.db", "data/warm/12.warm",
+        "data/warm/ranking/12.warm", "data/warm/next/12.warm", "work/import/result.db",
+        "work/test.db",
         "work/mine/a.db", "src/msa/results.db", "results.sqlite3", ".env",
     ]  # fmt: skip
     assert [problem.split("：")[0] for problem in stray(unknown)] == unknown
@@ -151,6 +153,8 @@ def test_unknown_work_and_worktrees_are_refused(
     main: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with pytest.raises(ValueError, match="沒有這種工作"), working("mine"):
+        pass
+    with pytest.raises(ValueError, match="沒有這種工作"), working("import"):
         pass
     monkeypatch.setattr(places, "ROOT", main / "somewhere")
     with pytest.raises(PlaceError, match="工作樹只能讀"), working("backfill"):
