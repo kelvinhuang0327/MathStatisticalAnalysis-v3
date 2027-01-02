@@ -150,6 +150,7 @@ class BigLottoAprioriPredictorAdapter(PortfolioBetAdapter):
     min_history = 1
     supported_lottery_types = (LotteryType.BIG_LOTTO,)
     native_ticket_count = 7
+    minimum_native_ticket_count = 2
 
     def _predict_all(
         self,
