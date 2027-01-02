@@ -184,6 +184,46 @@ class NextPage(BaseModel):
     proposals: list[ProposedGroups] = []
 
 
+class DrawNumber(BaseModel):
+    period: int
+    date: str
+    numbers: list[int]
+    second: int | None = None
+
+
+class HistoryPage(BaseModel):
+    category: str
+    records: list[DrawNumber]
+    more: bool
+    found: bool | None = None
+    message: str | None = None
+
+
+class ResultStrategy(BaseModel):
+    code: str
+    title: str
+    groups: int
+
+
+class PreviousResultPage(BaseModel):
+    category: str
+    period: int | None
+    date: str | None
+    numbers: list[int]
+    second: int | None
+    groups: int | None
+    sizes: list[GroupCount]
+    strategies: int
+    successes: int
+    rate: float | None
+    expected: float | None
+    fixed: int
+    missing: int
+    missing_reasons: dict[str, int]
+    winners: list[ResultStrategy]
+    message: str | None
+
+
 class CategoryStatus(BaseModel):
     category: str
     periods: int

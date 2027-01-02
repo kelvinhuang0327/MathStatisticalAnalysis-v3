@@ -19,13 +19,13 @@ import reference
 from msa import api, upcoming
 from msa.api import TAIWAN, create_app
 from msa.backfill import Progress
-from msa.chance import random_chance
+from msa.chance import OUTCOMES, random_chance
 from msa.details import CURVE_SKIPS, curve, find
 from msa.groups import pack, pack_outcome
 from msa.periods import BOUNDARIES
 from msa.ranking import Window, margin, rank
 from msa.scoring import score_version
-from msa.store import SCHEMA, State, Store
+from msa.store import SCHEMA, Awaited, State, Store
 from msa.wording import scan_text
 
 TOTAL = 320
@@ -548,6 +548,7 @@ def test_every_answer_uses_only_approved_wording(client: TestClient, database: P
     for path in (
         "/api/options", "/api/ranking?category=T539&groups=1&window=50",
         "/api/next?category=T539",
+        "/api/previous-result?category=T539", "/api/history?category=T539",
         f"/api/strategies/{code}", f"/api/strategies/{code}/periods", "/api/strategies/none",
     ):  # fmt: skip
         assert list(scan_text(path, client.get(path).text)) == []
@@ -559,6 +560,8 @@ def test_missing_or_foreign_database_is_explained(tmp_path: Path) -> None:
     missing = client.get("/api/options")
     assert (missing.status_code, path.exists()) == (404, False)
     assert "還沒有資料" in missing.json()["detail"]
+    assert client.get("/api/previous-result?category=B649").status_code == 404
+    assert client.get("/api/history?category=B649").status_code == 404
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE other(x)")
     assert client.get("/api/options").status_code == 500
@@ -910,3 +913,163 @@ def test_status_api_does_not_expose_copy_destination(tmp_path: Path, database: P
     assert response.json()["nightly"]["copy_result"] == "另存失敗"
     assert response.json()["nightly"]["copy_result_at"] == "2027-01-01T07:31:00+08:00"
     assert "fake-copy-destination" not in response.text
+
+
+def _result_database(path: Path) -> Path:
+    store = Store(path, create=True)
+    category = "T539"
+    previous = BOUNDARIES[category].selection_end
+    period = BOUNDARIES[category].gap_end + 1
+    outcome = pack_outcome(category, [1, 2, 3, 4, 5])
+    played = pack(category, [1, 2, 3, 4, 5])
+    store.add_periods(category, [(previous, "2099-01-01", outcome)])
+    basis = store.db.execute(
+        "SELECT fingerprint FROM period WHERE category=? AND period=?", (category, previous)
+    ).fetchone()[0]
+    target = Awaited(category, period, "2099-01-02", basis)
+
+    versions = []
+    for name, fixed, score in (
+        ("fixed_scored_1bet", True, True),
+        ("fixed_missing_1bet", True, False),
+        ("posthoc_scored_1bet", False, True),
+    ):
+        strategy = store.add_strategy(category, name, 1)
+        version = store.add_version(strategy, "v1", "code", {})
+        store.activate(version)
+        if fixed:
+            store.add_ahead(version, target, State.COMPLETE, (played,))
+        versions.append((version, score))
+
+    no_score_strategy = store.add_strategy(category, "no_score_3bet", 3)
+    no_score_version = store.add_version(no_score_strategy, "v1", "code", {})
+    store.activate(no_score_version)
+    store.add_periods(category, [(period, "2099-01-02", outcome)])
+    for version, score in versions:
+        store.add_results(version, [(period, State.COMPLETE, (played,))])
+        if score:
+            store.add_scores(version, [(period, "T539-1", True, 42)])
+    store.close()
+    return path
+
+
+def test_previous_result_reports_scores_and_counts_fixed_in_advance(tmp_path: Path) -> None:
+    database = _result_database(tmp_path / "store")
+    with TestClient(create_app(tmp_path, database), base_url="http://127.0.0.1") as client:
+        response = client.get("/api/previous-result?category=T539&groups=1")
+        empty_group = client.get("/api/previous-result?category=T539&groups=2")
+        no_scores = client.get("/api/previous-result?category=T539&groups=3")
+        all_groups = client.get("/api/previous-result?category=T539")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["period"] == BOUNDARIES["T539"].gap_end + 1
+    assert (
+        body["strategies"],
+        body["successes"],
+        body["fixed"],
+        body["missing"],
+    ) == (
+        2,
+        2,
+        2,
+        1,
+    )
+    assert body["rate"] == 1
+    assert body["expected"] == pytest.approx(42 / OUTCOMES["T539"])
+    assert body["winners"] == [
+        {"code": "T-0001", "title": "fixed scored", "groups": 1},
+        {"code": "T-0003", "title": "posthoc scored", "groups": 1},
+    ]
+    assert body["missing_reasons"] == {
+        "有事前固定的組合，但沒有成績": 1,
+    }
+    assert "T-0003" in response.text
+
+    assert empty_group.status_code == 200
+    assert empty_group.json()["strategies"] == 0
+    assert empty_group.json()["message"] == "2 組沒有啟用中的策略。"
+    assert no_scores.status_code == 200
+    assert no_scores.json()["strategies"] == 0
+    assert no_scores.json()["rate"] is None
+    assert no_scores.json()["expected"] is None
+    assert no_scores.json()["message"] == "這一期沒有可用成績。"
+    assert all_groups.status_code == 200
+    assert all_groups.json()["groups"] is None
+    assert (
+        all_groups.json()["strategies"],
+        all_groups.json()["successes"],
+        all_groups.json()["fixed"],
+        all_groups.json()["missing"],
+    ) == (2, 2, 2, 2)
+
+
+def test_previous_result_rejects_selection_holdout_and_gap_for_all_categories(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "store"
+    store = Store(database, create=True)
+    outcomes = {
+        "B649": pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7),
+        "P638": pack_outcome("P638", [1, 2, 3, 4, 5, 6], 2),
+        "T539": pack_outcome("T539", [1, 2, 3, 4, 5]),
+    }
+    requested: list[tuple[str, int]] = []
+    for category, bounds in BOUNDARIES.items():
+        periods = (bounds.selection_end + 1, bounds.holdout_end, bounds.holdout_end + 1)
+        store.add_periods(
+            category,
+            [(period, "2026-01-01", outcomes[category]) for period in periods],
+        )
+        requested.extend((category, period) for period in periods)
+    store.close()
+
+    with TestClient(create_app(tmp_path, database), base_url="http://127.0.0.1") as client:
+        responses = [
+            client.get(f"/api/previous-result?category={category}&period={period}")
+            for category, period in requested
+        ]
+
+    assert len(responses) == 9
+    for response in responses:
+        assert response.status_code == 400, response.text
+        assert response.json() == {"detail": "只提供切換後期次的成績。"}
+
+
+def test_history_api_pages_and_searches_numbers_without_strategy_data(tmp_path: Path) -> None:
+    database = tmp_path / "store"
+    store = Store(database, create=True)
+    first = BOUNDARIES["B649"].first
+    b649 = pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)
+    store.add_periods(
+        "B649",
+        [(period, "2011-01-01", b649) for period in range(first, first + 51)],
+    )
+    p638_period = BOUNDARIES["P638"].first
+    p638 = pack_outcome("P638", [1, 2, 3, 7, 8, 9], 2)
+    store.add_periods("P638", [(p638_period, "2011-01-02", p638)])
+    store.close()
+
+    with TestClient(create_app(tmp_path, database), base_url="http://127.0.0.1") as client:
+        page = client.get("/api/history?category=B649").json()
+        older = client.get(f"/api/history?category=B649&before={first + 1}").json()
+        found = client.get(f"/api/history?category=P638&period={p638_period}").json()
+        missing = client.get(f"/api/history?category=P638&period={p638_period + 100}").json()
+
+    assert len(page["records"]) == 50
+    assert page["records"][0]["period"] == first + 50
+    assert page["more"] is True
+    assert older["records"] == [
+        {
+            "period": first,
+            "date": "2011-01-01",
+            "numbers": [1, 2, 3, 4, 5, 6],
+            "second": 7,
+        }
+    ]
+    assert found["found"] is True
+    assert found["records"][0]["numbers"] == [1, 2, 3, 7, 8, 9]
+    assert found["records"][0]["second"] == 2
+    assert missing["found"] is False
+    assert missing["message"] == f"找不到 P638 第 {p638_period + 100} 期。"
+    assert set(page) == {"category", "records", "more", "found", "message"}
