@@ -524,7 +524,9 @@ def _run_batch(
                         not_started.append(piece)
                     else:
                         in_flight.append(piece)
-                unstarted = not_started + list(waiting)
+                # 計算程序照順序拿工作，所以只有最前面幾份真的在算，後面的只是在排隊。
+                unstarted = in_flight[workers:] + not_started + list(waiting)
+                in_flight = in_flight[:workers]
                 _kill_pool(pool, stopping)
                 killed = True
                 break
