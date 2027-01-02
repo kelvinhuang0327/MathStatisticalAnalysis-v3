@@ -59,7 +59,7 @@ PUBLIC = (
     Place("frontend/src/components/", ("*.vue",), "畫面共用的元件與策略詳情抽屜"),
     Place("frontend/tests/", ("*.test.ts",), "畫面測試"),
     Place(
-        "tests/", ("test_*.py", "public_safety.py", "reference.py"),
+        "tests/", ("test_*.py", "public_safety.py", "reference.py", "stuck.py"),
         "後端測試、推送前檢查，以及獨立的核對程式",
     ),
 )  # fmt: skip

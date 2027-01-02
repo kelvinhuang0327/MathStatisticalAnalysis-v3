@@ -9,11 +9,12 @@ import io
 import json
 import re
 import ssl
+import time
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import closing
 from datetime import date
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.error import URLError
@@ -37,6 +38,8 @@ _PAGE_SIZE = 200
 _MAX_PAGES = 50
 _MAX_BYTES = 8_000_000
 _TIMEOUT = 15
+_TOTAL_TIMEOUT = 600.0
+_READ_CHUNK = 65_536
 
 # 官方下載檔裡的名稱。只用來認檔案，畫面不顯示。
 _NAMES = {"大樂透": "B649", "威力彩": "P638", "今彩539": "T539"} | {c: c for c in CATEGORIES}
@@ -109,25 +112,54 @@ def _verified() -> ssl.SSLContext:
     return context
 
 
-def _download(url: str) -> bytes:
+def _download(url: str, *, deadline: float | None = None) -> bytes:
     request = Request(url, headers={"Accept": "application/json", "User-Agent": "Mozilla/5.0"})
-    with urlopen(request, timeout=_TIMEOUT, context=_verified()) as response:
-        body: bytes = response.read(_MAX_BYTES + 1)
-    return body
+    limit = _TIMEOUT if deadline is None else min(_TIMEOUT, deadline - time.monotonic())
+    if limit <= 0:
+        raise TimeoutError("超過取得期次的總時間上限")
+    with urlopen(request, timeout=limit, context=_verified()) as response:
+        raw = getattr(getattr(response, "fp", None), "raw", None)
+        sock = getattr(raw, "_sock", None)
+        chunks: list[bytes] = []
+        total = 0
+        while total <= _MAX_BYTES:
+            if deadline is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("超過取得期次的總時間上限")
+                if sock is not None:
+                    sock.settimeout(min(_TIMEOUT, left))
+            chunk: bytes = response.read1(min(_READ_CHUNK, _MAX_BYTES + 1 - total))
+            if not chunk:
+                expected = getattr(response, "length", None)
+                if expected is not None and expected > 0:
+                    raise IncompleteRead(b"".join(chunks), expected)
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    return b"".join(chunks)
 
 
 def official(
-    category: str, after: int, download: Callable[[str], bytes] = _download
+    category: str,
+    after: int,
+    download: Callable[[str], bytes] = _download,
+    *,
+    deadline: float | None = None,
 ) -> list[Found]:
     """官方網站上比 after 新的期次；同一頁裡較舊的也一併交回，用來核對。"""
+    if deadline is None:
+        deadline = time.monotonic() + _TOTAL_TIMEOUT
     endpoint, key = _ENDPOINTS[category]
     # 官方網站不照月份篩選，但沒有帶月份就不回資料。
     months = f"startMonth=2007-01&endMonth={date.today():%Y-%m}"
     found: list[Found] = []
     for page in range(1, _MAX_PAGES + 1):
+        if time.monotonic() >= deadline:
+            raise IntakeError("連不上官方網站。請確認網路，或改用上傳資料夾。")
         url = f"{_API}/{endpoint}?pageNum={page}&pageSize={_PAGE_SIZE}&{months}"
         try:
-            body = download(url)
+            body = _download(url, deadline=deadline) if download is _download else download(url)
         except (OSError, HTTPException) as error:
             reason = error.reason if isinstance(error, URLError) else error
             if isinstance(reason, ssl.SSLCertVerificationError):
@@ -136,6 +168,8 @@ def official(
                     "常見原因是公司網路攔截加密連線，請換網路再試。"
                 ) from error
             raise IntakeError("連不上官方網站。請確認網路，或改用上傳資料夾。") from error
+        if time.monotonic() >= deadline:
+            raise IntakeError("連不上官方網站。請確認網路，或改用上傳資料夾。")
         rows = _official_rows(category, key, body)
         full = len(rows) == _PAGE_SIZE
         if full and rows[0].period < rows[-1].period and max(row.period for row in rows) < after:
@@ -362,10 +396,11 @@ class Intake:
                 self._found = found
                 self._recall(store)
                 found = list(self._found)
+                deadline = time.monotonic() + _TOTAL_TIMEOUT
                 for category in CATEGORIES:
                     try:
                         last, _ = last_period(store, category)
-                        found += official(category, last, self._download)
+                        found += official(category, last, self._download, deadline=deadline)
                     except IntakeError as error:
                         if str(error) not in problems:
                             problems.append(str(error))
