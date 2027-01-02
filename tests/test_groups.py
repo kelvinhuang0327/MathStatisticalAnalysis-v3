@@ -45,6 +45,11 @@ def test_invalid_groups_are_refused(
         pack(category, numbers, second)
 
 
+def test_boolean_is_not_a_lottery_number() -> None:
+    with pytest.raises(ValueError):
+        pack("T539", (True, 2, 3, 4, 5))
+
+
 def test_stored_values_are_checked_against_the_category() -> None:
     assert not is_valid("T539", pack("B649", [1, 2, 3, 4, 5, 6]))
     assert not is_valid("B649", pack("P638", [1, 2, 3, 4, 5, 6], 1))

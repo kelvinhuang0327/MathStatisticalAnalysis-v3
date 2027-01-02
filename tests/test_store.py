@@ -11,6 +11,7 @@ import pytest
 
 from msa import scoring as scoring_module
 from msa import store as sm
+from msa.chance import exact_ways
 from msa.groups import pack, pack_outcome
 from msa.periods import BOUNDARIES, closes_at
 from msa.scoring import score_periods, score_version
@@ -87,6 +88,37 @@ def test_scores_cannot_be_overwritten_and_keep_their_result(store: Store) -> Non
         with pytest.raises(sqlite3.IntegrityError, match="不能覆蓋|要先刪除成績"):
             store.db.execute(sql)
     assert rows(store, "score") == before
+
+
+def test_a_period_succeeds_when_any_played_group_wins() -> None:
+    period = BOUNDARIES["T539"].selection_end
+    outcome = pack_outcome("T539", [1, 2, 3, 4, 5])
+    winning = pack("T539", [1, 2, 10, 11, 12])
+    losing = pack("T539", [6, 7, 8, 9, 10])
+
+    (scored,) = score_periods(
+        {period: ("T539-1", outcome)},
+        [(period, (winning, losing))],
+    )
+    assert scored[:3] == (period, "T539-1", True)
+
+
+def test_known_expectations_are_separate_for_different_rules() -> None:
+    b649_period = BOUNDARIES["B649"].selection_end
+    p638_period = BOUNDARIES["P638"].selection_end
+    b649_group = pack("B649", [1, 2, 3, 4, 5, 6])
+    p638_group = pack("P638", [1, 2, 3, 4, 5, 6], 1)
+    played = [(b649_period, (b649_group,)), (p638_period, (p638_group,))]
+    periods = {
+        b649_period: ("B649-2", pack_outcome("B649", [1, 2, 3, 4, 5, 6], 7)),
+        p638_period: ("P638-1", pack_outcome("P638", [1, 2, 3, 4, 5, 6], 1)),
+    }
+
+    found = score_periods(periods, played, {})
+    assert {rule: ways for _, rule, _, ways in found} == {
+        "B649-2": exact_ways("B649-2", [b649_group]),
+        "P638-1": exact_ways("P638-1", [p638_group]),
+    }
 
 
 @pytest.mark.parametrize(
