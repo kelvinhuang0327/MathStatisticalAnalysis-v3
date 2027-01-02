@@ -8,7 +8,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, cast
 
@@ -75,7 +75,6 @@ WINDOWS = {
 }
 RECORDS_PER_PAGE = 20
 TAIWAN = timezone(timedelta(hours=8))
-PARALLEL_START = date(2026, 12, 31)
 BACKUP_NAME = re.compile(r"msa-[0-9]{8}-[0-9]{6}\.db\.gz\Z")
 NIGHTLY_MARK = re.compile(r"^== ([0-9-]{10} [0-9:]{8}) (?:開始|結束代碼 ([0-9]+))$", re.MULTILINE)
 NIGHTLY_TAIL = 64 * 1024
@@ -741,7 +740,6 @@ def create_app(
             database_changed_at=datetime.fromtimestamp(file.st_mtime, UTC),
             backup=backup,
             backup_unavailable=backup_unavailable,
-            parallel_day=(now.date() - PARALLEL_START).days + 1,
             nightly=_nightly_status(log, now),
             tracking=tracking,
             categories=categories,

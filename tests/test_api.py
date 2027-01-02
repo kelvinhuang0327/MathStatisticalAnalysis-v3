@@ -7,7 +7,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -93,28 +93,6 @@ def test_status_backup_files_and_age(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert (backup.time, backup.size, backup.overdue) == (now - timedelta(days=2), 6, False)
     backup, _ = api._backup_status(now + timedelta(seconds=1))
     assert backup is not None and backup.overdue
-
-
-@pytest.mark.parametrize(
-    ("instant", "day"),
-    [
-        (datetime(2026, 12, 30, 16, tzinfo=UTC), 1),
-        (datetime(2027, 1, 13, 15, 59, 59, tzinfo=UTC), 14),
-        (datetime(2027, 1, 13, 16, tzinfo=UTC), 15),
-    ],
-)
-def test_status_parallel_taiwan_time(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, instant: datetime, day: int
-) -> None:
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return instant.astimezone(tz)
-
-    monkeypatch.setattr(api, "datetime", Clock)
-    response = client.get("/api/status")
-    assert response.status_code == 200
-    assert response.json()["parallel_day"] == day
 
 
 def test_status_unreadable_backup_does_not_hide_other_content(
@@ -682,17 +660,6 @@ def test_status_backup_removed_while_listing(
     assert backup is not None and (backup.size, unavailable) == (3, False)
     listings.extend([[gone]] * 3)
     assert api._backup_status(now) == (None, True)
-
-
-def test_next_api_omits_removed_legacy_fields(client: TestClient) -> None:
-    response = client.get("/api/next?category=T539")
-    assert response.status_code == 200
-    assert {"legacy", "legacy_note"}.isdisjoint(response.json())
-
-
-def test_the_app_no_longer_reads_the_old_system() -> None:
-    code = "import sys, msa.cli; sys.exit(any(m.startswith('msa.legacy') for m in sys.modules))"
-    assert subprocess.run([sys.executable, "-c", code]).returncode == 0
 
 
 @pytest.mark.parametrize("count", [1, 7])

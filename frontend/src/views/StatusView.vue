@@ -181,7 +181,7 @@ onUnmounted(() => window.clearTimeout(timer))
       <dd>{{ size(data.database_bytes) }}，{{ moment(data.database_changed_at) }} 寫入</dd>
     </dl>
 
-    <h2>備份與新舊並行</h2>
+    <h2>備份</h2>
     <dl>
       <dt>最近一次備份</dt>
       <dd v-if="data.backup_unavailable">無法讀取備份資料夾</dd>
@@ -200,10 +200,6 @@ onUnmounted(() => window.clearTimeout(timer))
         >
         <span v-if="data.nightly.copy_overdue" class="problem-text">▼ 另存已超過 2 天</span>
       </dd>
-      <dt>新舊並行</dt>
-      <dd v-if="data.parallel_day > 14">已滿 14 天，可以執行比對</dd>
-      <dd v-else-if="data.parallel_day > 0">第 {{ data.parallel_day }} 天，共 14 天</dd>
-      <dd v-else>尚未開始</dd>
     </dl>
 
     <h2>工作</h2>

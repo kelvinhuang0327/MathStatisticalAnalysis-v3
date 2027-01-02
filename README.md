@@ -134,12 +134,6 @@ npm --prefix frontend test
 MSA_VERIFY=2 uv run --frozen pytest tests/test_strategies_real.py
 ```
 
-階段 13 的新舊系統完整比對只在指定舊程式庫時執行，會核對切換後期次與已固定的下一期，並檢查舊系統排程當時存下的 B649 組合（約 4 分鐘）：
-
-```bash
-MSA_PARALLEL_OLD='舊程式庫的路徑' uv run --frozen pytest -s tests/test_parallel_real.py
-```
-
 ## 策略
 
 策略只做一件事：輸入目標期以前的期次，輸出目標期的組合。
@@ -162,7 +156,6 @@ MSA_PARALLEL_OLD='舊程式庫的路徑' uv run --frozen pytest -s tests/test_pa
 | `.githooks/` | `pre-push` | 推送前檢查 |
 | `.github/workflows/` | `*.yml` | GitHub 自動測試 |
 | `src/msa/` | `*.py` | 後端。一個檔案只負責一件事 |
-| `src/msa/legacy/` | `*.py` | 新舊系統並行比對用，只讀舊排程預測 |
 | `src/msa/strategies/` | `*.py` | 策略的登記與共同介面 |
 | `src/msa/strategies/b649/` | `*.py` | 只給 B649 用的策略 |
 | `src/msa/strategies/p638/` | `*.py` | 只給 P638 用的策略 |
