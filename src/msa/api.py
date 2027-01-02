@@ -26,10 +26,12 @@ from msa.answers import (
     ConflictOption,
     ConflictStatus,
     CurvePoint,
+    DrawNumber,
     GroupCount,
     GroupLevel,
     GroupsOption,
     Health,
+    HistoryPage,
     IntakeStatus,
     LevelsPage,
     Measured,
@@ -38,11 +40,13 @@ from msa.answers import (
     Options,
     PeriodContent,
     PeriodRecord,
+    PreviousResultPage,
     ProposedGroups,
     ProposedStrategy,
     RankingPage,
     RecordsPage,
     RelatedStrategy,
+    ResultStrategy,
     SegmentInfo,
     StrategyPage,
     SystemStatus,
@@ -633,6 +637,71 @@ def create_app(
             sizes=[GroupCount(groups=s.groups, strategies=s.strategies) for s in found.sizes],
             skipped=found.skipped,
             proposals=[_proposed(item) for item in found.entries],
+        )
+
+    @app.get("/api/previous-result")
+    def previous_result(
+        category: str,
+        groups: Annotated[int | None, Query(gt=0)] = None,
+        period: Annotated[int | None, Query(gt=0)] = None,
+    ) -> PreviousResultPage:
+        if category not in CATEGORIES:
+            raise HTTPException(404, "沒有這個類別")
+        with reading() as store:
+            try:
+                found = upcoming.previous_result(store, category, groups, period=period)
+            except LookupError as error:
+                raise HTTPException(404, str(error)) from error
+            except ValueError as error:
+                raise HTTPException(400, str(error)) from error
+        return PreviousResultPage(
+            category=found.category,
+            period=found.period,
+            date=found.date,
+            numbers=list(found.numbers),
+            second=found.second,
+            groups=found.groups,
+            sizes=[
+                GroupCount(groups=size.groups, strategies=size.strategies) for size in found.sizes
+            ],
+            strategies=found.strategies,
+            successes=found.successes,
+            rate=found.rate,
+            expected=found.expected,
+            fixed=found.fixed,
+            missing=found.missing,
+            missing_reasons=found.missing_reasons,
+            winners=[
+                ResultStrategy(code=item.code, title=item.title, groups=item.groups)
+                for item in found.winners
+            ],
+            message=found.message,
+        )
+
+    @app.get("/api/history")
+    def history(
+        category: str,
+        before: Annotated[int | None, Query(gt=0)] = None,
+        period: Annotated[int | None, Query(gt=0)] = None,
+    ) -> HistoryPage:
+        if category not in CATEGORIES:
+            raise HTTPException(404, "沒有這個類別")
+        with reading() as store:
+            found = upcoming.history(store, category, before=before, period=period)
+        return HistoryPage(
+            category=found.category,
+            records=[
+                DrawNumber(
+                    period=item.period,
+                    date=item.date,
+                    numbers=list(item.numbers),
+                    second=item.second,
+                )
+                for item in found.records
+            ],
+            more=found.more,
+            found=found.found,
+            message=found.message,
         )
 
     def _current_intake() -> IntakeStatus | None:

@@ -1,7 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import type { NextPage, Proposed, SystemStatus } from '../src/api'
+import type { HistoryPage, NextPage, PreviousResultPage, Proposed, SystemStatus } from '../src/api'
 import App from '../src/App.vue'
 import { daysSince, points, size } from '../src/format'
 
@@ -66,6 +66,36 @@ const STATUS: SystemStatus = {
   intake: null,
 }
 
+const previous = (
+  category: string,
+  groups: number | null,
+  changes: Partial<PreviousResultPage> = {},
+): PreviousResultPage => ({
+  category,
+  period: category === 'T539' ? null : 116000001,
+  date: category === 'T539' ? null : '2027-01-01',
+  numbers: category === 'P638' ? [1, 2, 3, 7, 8, 9] : [1, 2, 3, 4, 5, 6],
+  second: category === 'P638' ? 2 : category === 'B649' ? 7 : null,
+  groups,
+  sizes: [{ groups: groups ?? 5, strategies: 1 }],
+  strategies: 1,
+  successes: 1,
+  rate: 1,
+  expected: 0.375,
+  fixed: 1,
+  missing: 0,
+  missing_reasons: {},
+  winners: [{ code: `${category[0]}-0001`, title: 'sample strategy', groups: groups ?? 1 }],
+  message: category === 'T539' ? '還沒有切換後的期次。' : null,
+  ...changes,
+})
+
+const historyPage = (
+  category: string,
+  records: HistoryPage['records'],
+  changes: Partial<HistoryPage> = {},
+): HistoryPage => ({ category, records, more: false, found: null, message: null, ...changes })
+
 let answers: Record<string, unknown>
 let app: VueWrapper
 
@@ -100,6 +130,27 @@ beforeEach(() => {
       proposals: [],
     },
     '/api/status': STATUS,
+    '/api/previous-result?category=B649': previous('B649', null, {
+      strategies: 528,
+      successes: 93,
+      rate: 93 / 528,
+      expected: 0.208,
+      fixed: 528,
+      winners: [{ code: 'B-0001', title: '達標策略', groups: 1 }],
+    }),
+    '/api/previous-result?category=P638': previous('P638', null),
+    '/api/previous-result?category=T539': previous('T539', null),
+    '/api/history?category=B649': historyPage(
+      'B649',
+      [{ period: 116000001, date: '2027-01-01', numbers: [1, 2, 3, 4, 5, 6], second: 7 }],
+      { more: true },
+    ),
+    '/api/history?category=B649&period=100000025': historyPage('B649', [
+      { period: 100000025, date: '2011-01-01', numbers: [8, 9, 10, 11, 12, 13], second: 14 },
+    ], { found: true }),
+    '/api/history?category=B649&before=116000001': historyPage('B649', [
+      { period: 115000118, date: '2026-12-31', numbers: [7, 8, 9, 10, 11, 12], second: 13 },
+    ]),
     '/api/levels?category=B649': {
       category: 'B649',
       periods: 750,
@@ -146,7 +197,7 @@ test('顯示期號、截止與固定時間、合併策略與無名次原因，�
   expect(text).toContain('beta')
   expect(text).toContain('參數用到未來資料：測試原因')
   expect(text).not.toContain('舊系統')
-  expect(app.find('.notice').exists()).toBe(false)
+  expect(app.findAll('.notice').some((notice) => notice.text().includes('已過截止時間'))).toBe(false)
   await app.get('article button').trigger('click')
   await flushPromises()
   expect(writeText).toHaveBeenCalledWith('01 02 03 04 05 26\n07 08 09 10 11 12')
@@ -216,6 +267,70 @@ test('還沒固定的類別引導到系統狀態頁更新', async () => {
   expect(empty).toContain('還沒有事前固定的組合')
   expect(empty).toContain('系統狀態')
   expect(empty).toContain('更新到最新')
+  expect(app.text()).toContain('還沒有切換後的期次。')
+})
+
+test('上一期結果列出單期數字、固定提醒與達標策略詳情連結', async () => {
+  await start('#/next')
+  await flushPromises()
+  const text = app.text()
+  expect(text).toContain('上一期結果')
+  expect(text).toContain('只有一期，達標多半是碰巧，不能用來挑策略。')
+  expect(text).toContain('有成績策略528')
+  expect(text).toContain('93 / 528')
+  expect(text).toContain('20.80%')
+  expect(text).toContain('B-0001 · 達標策略')
+  expect(
+    app
+      .findAll('a')
+      .some((link) => link.attributes('href')?.includes('groups=1&strategy=B-0001')),
+  ).toBe(true)
+})
+
+test('歷期號碼可以展開、找期號與繼續載入，不出現策略成績', async () => {
+  await start('#/next')
+  await app.findAll('button').find((button) => button.text() === '展開歷期號碼')!.trigger('click')
+  await flushPromises()
+  expect(app.find('.history-panel').text()).toContain('第 116000001 期')
+  expect(app.find('.history-panel').text()).not.toContain('達標數')
+
+  await app.get('#history-period').setValue('100000025')
+  await app.get('form.history-search').trigger('submit')
+  await flushPromises()
+  expect(app.find('.history-panel').text()).toContain('第 100000025 期')
+  expect(app.find('.history-panel').text()).toContain('2011-01-01')
+  expect(app.find('.history-panel').text()).not.toContain('達標率')
+
+  await app.findAll('button').find((button) => button.text() === '回到最新')!.trigger('click')
+  await flushPromises()
+  await app.findAll('button').find((button) => button.text() === '載入較早期次')!.trigger('click')
+  await flushPromises()
+  expect(app.text()).toContain('第 115000118 期')
+})
+
+test('找不到的歷期號碼說明原因，沒有策略時顯示原因', async () => {
+  answers['/api/next?category=B649&groups=5'] = NEXT
+  answers['/api/previous-result?category=B649&groups=5'] = previous('B649', 5, {
+    strategies: 0,
+    successes: 0,
+    rate: null,
+    expected: null,
+    fixed: 0,
+    missing: 0,
+    winners: [],
+    message: '5 組沒有啟用中的策略。',
+  })
+  answers['/api/history?category=B649&period=999999999'] = historyPage('B649', [], {
+    found: false,
+    message: '找不到 B649 第 999999999 期。',
+  })
+  await start('#/next?groups=5')
+  await app.findAll('button').find((button) => button.text() === '展開歷期號碼')!.trigger('click')
+  await app.get('#history-period').setValue('999999999')
+  await app.get('form.history-search').trigger('submit')
+  await flushPromises()
+  expect(app.find('.result-panel').text()).toContain('5 組沒有啟用中的策略。')
+  expect(app.find('.history-panel').text()).toContain('找不到 B649 第 999999999 期。')
 })
 
 test('組數對照收合時不讀取，展開後顯示期望值、目標組數與目前組數', async () => {
