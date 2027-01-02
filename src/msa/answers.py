@@ -282,7 +282,6 @@ class SystemStatus(BaseModel):
     database_changed_at: datetime
     backup: BackupStatus | None
     backup_unavailable: bool
-    parallel_day: int
     nightly: NightlyStatus
     tracking: list[TrackingStatus]
     categories: list[CategoryStatus]

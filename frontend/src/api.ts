@@ -171,7 +171,6 @@ export interface SystemStatus {
   database_changed_at: string
   backup: { time: string; size: number; overdue: boolean; count: number; oldest: string } | null
   backup_unavailable: boolean
-  parallel_day: number
   nightly: {
     result: string
     at: string | null

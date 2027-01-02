@@ -51,7 +51,6 @@ const STATUS: SystemStatus = {
   database_changed_at: '2026-12-30T15:11:00Z',
   backup: null,
   backup_unavailable: false,
-  parallel_day: 1,
   nightly: {
     result: '成功', at: '2026-12-30T22:05:00+08:00', reason: '完成。', overdue: false,
     copy_result: '沒有另存', copy_result_at: null, copy_last_success_at: null, copy_overdue: false,

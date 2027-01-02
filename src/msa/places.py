@@ -35,7 +35,6 @@ PUBLIC = (
     Place(".githooks/", ("pre-push",), "推送前檢查"),
     Place(".github/workflows/", ("*.yml",), "GitHub 自動測試"),
     Place("src/msa/", ("*.py",), "後端。一個檔案只負責一件事"),
-    Place("src/msa/legacy/", ("*.py",), "新舊系統並行比對用，只讀舊排程預測"),
     Place("src/msa/strategies/", ("*.py",), "策略的登記與共同介面"),
     Place("src/msa/strategies/b649/", ("*.py",), "只給 B649 用的策略"),
     Place("src/msa/strategies/p638/", ("*.py",), "只給 P638 用的策略"),
