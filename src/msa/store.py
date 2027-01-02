@@ -253,12 +253,14 @@ _GUARDS = {
 }
 SCHEMA |= _AHEAD | _GUARDS
 
-WRITE_TIMEOUT_SECONDS = 60
-"""寫入最多等其他連線一分鐘。"""
+WRITE_TIMEOUT_SECONDS = 50
+"""寫入最多等其他連線多久。固定下一期時，開始等待到寫入不能超過 60 秒，所以留 10 秒。"""
 READ_TIMEOUT_SECONDS = 5
 """唯讀查詢維持原本的五秒等待上限。"""
-WRITE_RETRY_INTERVAL_SECONDS = 0.025
-WRITE_RETRY_TIMEOUT_MILLISECONDS = 0
+WRITE_HOLD_SECONDS = (0.25, 0.5, 1, 2, 3)
+"""寫入排隊時，每一輪擋住新讀者多久；要比讀取的等待上限短，讀者才不會失敗。"""
+WRITE_PAUSE_SECONDS = 0.25
+"""兩輪之間讓等著的讀者先讀。"""
 
 CLOCK_TOLERANCE = 60
 """自動校時的小幅回調不算倒退（秒）。"""
@@ -334,21 +336,28 @@ def _plainly() -> Iterator[None]:
 
 
 def _begin_write(db: sqlite3.Connection) -> None:
-    """等到舊讀者離開，再短暫取得獨佔鎖，避免長等時擋住新讀者。"""
+    """取得獨佔鎖。
+
+    排隊的時候擋住新讀者，舊讀者離開就輪到寫入，讀取一直不斷也不會永遠等下去。
+    每一輪只擋幾秒，中間放行，遇到讀很久的程式時，其他頁面仍然能回應。
+    """
     deadline = time.monotonic() + WRITE_TIMEOUT_SECONDS
-    db.execute(f"PRAGMA busy_timeout={WRITE_RETRY_TIMEOUT_MILLISECONDS}")
+    holds = iter(WRITE_HOLD_SECONDS)
+    hold = 0.0
     try:
         while True:
+            hold = next(holds, hold)
+            remaining = max(deadline - time.monotonic(), 0)
+            db.execute(f"PRAGMA busy_timeout={int(min(hold, remaining) * 1000)}")
             try:
                 db.execute("BEGIN EXCLUSIVE")
                 return
             except sqlite3.OperationalError as error:
                 if not any(word in str(error).lower() for word in ("locked", "busy")):
                     raise
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                if time.monotonic() + WRITE_PAUSE_SECONDS >= deadline:
                     raise
-                time.sleep(min(WRITE_RETRY_INTERVAL_SECONDS, remaining))
+                time.sleep(WRITE_PAUSE_SECONDS)
     finally:
         db.execute(f"PRAGMA busy_timeout={int(WRITE_TIMEOUT_SECONDS * 1000)}")
 
