@@ -528,3 +528,86 @@ def test_fractional_official_period_is_not_silently_truncated(home: Path) -> Non
     assert periods("T539") == before
     assert len(updated.problems) == 1
     assert "格式和以前不同" in updated.problems[0]
+
+
+def test_slow_dripping_official_site_stops_at_total_timeout(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from msa import intake
+
+    stop_server = threading.Event()
+    requests_seen: list[str] = []
+
+    class DripHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            requests_seen.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            try:
+                while not stop_server.is_set():
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.06)
+            except OSError:
+                return
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), DripHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setattr(intake, "_API", f"http://127.0.0.1:{port}")
+    monkeypatch.setattr(intake, "_TIMEOUT", 1.0)
+    monkeypatch.setattr(intake, "_TOTAL_TIMEOUT", 0.3)
+
+    started = time.monotonic()
+    try:
+        updated = Intake().update()
+    finally:
+        stop_server.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    elapsed = time.monotonic() - started
+    assert elapsed < 2.0
+    assert len(requests_seen) == 1  # 第一個類別用完總上限後，後面兩個類別不會再重等
+    assert updated.problems == ("連不上官方網站。請確認網路，或改用上傳資料夾。",)
+    assert places.work_states() == {}
+
+
+def test_official_total_timeout_allows_update_to_continue_backfill_and_backup(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import time
+
+    from msa import intake
+
+    calls: list[str] = []
+    backed_up = False
+
+    def slow_download(url: str) -> bytes:
+        calls.append(url)
+        time.sleep(0.2)
+        raise TimeoutError("slow")
+
+    def fake_backup() -> int:
+        nonlocal backed_up
+        backed_up = True
+        return 0
+
+    monkeypatch.setattr(intake, "_TOTAL_TIMEOUT", 0.1)
+    monkeypatch.setattr("msa.cli.Intake", lambda: Intake(slow_download))
+    monkeypatch.setattr("msa.cli.make_backup", fake_backup)
+
+    assert main(["run", "--update"]) == 1
+    assert len(calls) == 1
+    assert "連不上官方網站" in capsys.readouterr().err
+    assert backed_up is True

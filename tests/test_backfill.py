@@ -553,3 +553,299 @@ def test_setting_the_clock_back_after_the_cutoff_fixes_nothing(
     finished = run()[-1]
     assert any("電腦時間早於資料庫已記錄的時間" in text for text in finished.problems)
     assert fixed() == []
+
+
+# 卡住保護與失敗原因
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _record_pid(prefix: str) -> None:
+    folder = os.environ.get("MSA_TEST_PID_DIR")
+    if folder:
+        target = Path(folder) / f"{prefix}-{os.getpid()}"
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(str(os.getpid()), encoding="utf-8")
+        os.replace(tmp, target)
+
+
+def _stuck_worker_hook(piece: core.Piece) -> core.Computed:
+    mode = os.environ.get("MSA_TEST_STUCK_MODE", "")
+    target = os.environ.get("MSA_TEST_STUCK_TARGET", "")
+    names = {member.name for member in piece.members}
+    is_target = mode in ("all", "pause_all") or (target and target in names)
+    if is_target:
+        _record_pid("stuck")
+        if mode == "ignore_term":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            while True:
+                time.sleep(0.05)
+        if mode in ("loop", "all"):
+            while True:
+                pass
+        if mode in ("pause", "pause_all"):
+            # 等父程序送 SIGSTOP；若還沒收到就繼續睡著。
+            while True:
+                time.sleep(0.05)
+    if mode == "slow":
+        if os.environ.get("MSA_TEST_SLOW_WARMUP") == "1" and not getattr(
+            _stuck_worker_hook, "_warmed", False
+        ):
+            _stuck_worker_hook._warmed = True  # type: ignore[attr-defined]
+        else:
+            time.sleep(float(os.environ.get("MSA_TEST_SLOW_SECONDS", "0")))
+    if mode == "fail" and target in names:
+        results: dict[int, list[Any]] = {}
+        failures: list[core.Failure] = []
+        for member in piece.members:
+            if member.name == target:
+                results[member.version] = [(p, State.FAILED, ()) for p in piece.periods]
+                failures.extend(
+                    core.Failure(piece.category, member.code, p, "ValueError：測試失敗")
+                    for p in piece.periods
+                )
+        return core.Computed(results, {v: [] for v in results}, [], None, tuple(failures))
+    return core._compute_in_worker(piece)
+
+
+def _setup_stuck_env(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    mode: str,
+    target: str = "",
+    stall_seconds: float = 0.55,
+    workers: int = 2,
+    pieces_per_worker: int = 2,
+) -> Path:
+    pid_dir = home / "pids"
+    pid_dir.mkdir(exist_ok=True)
+    monkeypatch.setenv("MSA_TEST_PID_DIR", str(pid_dir))
+    monkeypatch.setenv("MSA_TEST_STUCK_MODE", mode)
+    monkeypatch.setenv("MSA_TEST_STUCK_TARGET", target)
+    monkeypatch.setattr(core, "_compute_in_worker", _stuck_worker_hook)
+    monkeypatch.setattr(core, "STALL_SECONDS", stall_seconds)
+    monkeypatch.setattr(core, "_TERMINATE_GRACE", 0.05)
+    monkeypatch.setattr(core, "WORKERS", workers)
+    monkeypatch.setattr(core, "PIECES_PER_WORKER", pieces_per_worker)
+    monkeypatch.setattr(core, "PERIODS_PER_PIECE", 100)
+    return pid_dir
+
+
+def _assert_pids_gone(pid_dir: Path) -> list[int]:
+    pids = [int(p.read_text(encoding="utf-8")) for p in sorted(pid_dir.glob("stuck-*"))]
+    assert pids
+    for pid in pids:
+        assert not _pid_alive(pid), f"計算程序 {pid} 沒有結束"
+    return pids
+
+
+def test_stuck_infinite_loop_is_skipped_and_others_finish(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_period(1)
+    target = "t539_biglotto_dms_1bet"
+    pid_dir = _setup_stuck_env(home, monkeypatch, mode="loop", target=target, stall_seconds=0.55)
+
+    assert main(["run", "--backfill"]) == 1
+    captured = capsys.readouterr()
+    assert "還沒有完成，這次先跳過" in captured.err
+    assert "T539 T-0003" in captured.err
+    assert places.work_states() == {}
+    _assert_pids_gone(pid_dir)
+
+    store = Store(places.DATABASE, read_only=True)
+    # 跳過的不能存成「失敗」；其他策略都算完並固定。
+    (stuck_count,) = store.db.execute(
+        "SELECT count(*) FROM result r JOIN version v ON v.id=r.version "
+        "JOIN strategy s ON s.id=v.strategy WHERE s.name=?",
+        (target,),
+    ).fetchone()
+    (other_count,) = store.db.execute(
+        "SELECT count(*) FROM result r JOIN version v ON v.id=r.version "
+        "JOIN strategy s ON s.id=v.strategy WHERE s.name<>?",
+        (target,),
+    ).fetchone()
+    (fixed_count,) = store.db.execute("SELECT count(*) FROM ahead WHERE verified=1").fetchone()
+    store.close()
+    assert stuck_count == 0
+    assert other_count == (len(ALLOWED) + 1) * 2
+    assert fixed_count == 2
+
+    # 拿掉卡住原因後再跑一次：缺期 0，原本結果不變。
+    before = contents()
+    monkeypatch.delenv("MSA_TEST_STUCK_MODE")
+    monkeypatch.setattr(core, "STALL_SECONDS", 60.0)
+    assert main(["run", "--backfill"]) == 0
+    after = contents()
+    store = Store(places.DATABASE, read_only=True)
+    assert missing(store, "T539") == 0
+    store.close()
+    assert all(row in after["result"] for row in before["result"])
+
+
+def test_sigterm_ignoring_worker_is_force_killed(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid_dir = _setup_stuck_env(
+        home, monkeypatch, mode="ignore_term", target="t539_biglotto_dms_1bet", stall_seconds=0.55
+    )
+    started = time.monotonic()
+    finished = run()[-1]
+    assert time.monotonic() - started < 5
+    assert any("還沒有完成，這次先跳過" in p for p in finished.problems)
+    assert places.work_states() == {}
+    _assert_pids_gone(pid_dir)
+
+
+def test_sigstop_paused_worker_is_force_killed(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pid_dir = _setup_stuck_env(
+        home, monkeypatch, mode="pause", target="t539_biglotto_dms_1bet", stall_seconds=0.55
+    )
+    stop_sender = threading.Event()
+    paused: set[int] = set()
+
+    def pause_worker() -> None:
+        while not stop_sender.is_set():
+            for path in pid_dir.glob("stuck-*"):
+                with contextlib.suppress(FileNotFoundError, ValueError):
+                    pid = int(path.read_text(encoding="utf-8"))
+                    if pid not in paused:
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(pid, signal.SIGSTOP)
+                            paused.add(pid)
+            time.sleep(0.02)
+
+    sender = threading.Thread(target=pause_worker, daemon=True)
+    sender.start()
+    try:
+        finished = run()[-1]
+    finally:
+        stop_sender.set()
+        sender.join(timeout=2)
+    assert paused
+    assert any("還沒有完成，這次先跳過" in p for p in finished.problems)
+    assert places.work_states() == {}
+    _assert_pids_gone(pid_dir)
+
+
+def test_three_consecutive_stalls_stop_backfill_and_update_still_backs_up(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pid_dir = _setup_stuck_env(
+        home, monkeypatch, mode="all", stall_seconds=0.5, workers=1, pieces_per_worker=1
+    )
+    monkeypatch.setattr(core, "PERIODS_PER_PIECE", 10)
+    backed_up = False
+
+    def fake_backup() -> int:
+        nonlocal backed_up
+        backed_up = True
+        return 0
+
+    class DummyIntake:
+        def update(self) -> Any:
+            from msa.intake import Updated
+
+            return Updated({"T539": 0}, (), {}, ())
+
+    monkeypatch.setattr("msa.cli.Intake", DummyIntake)
+    monkeypatch.setattr("msa.cli.make_backup", fake_backup)
+    assert main(["run", "--update"]) == 1
+    assert "計算卡住：連續 3 次" in capsys.readouterr().err
+    assert backed_up is True
+    assert places.work_states() == {}
+    _assert_pids_gone(pid_dir)
+
+
+def test_solo_retry_total_budget_skips_remaining_pieces(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 讓全部 4 份都在主階段同時卡住（workers=2, max_in_flight=4），進入單獨重試後觸發總上限。
+    store = Store(places.DATABASE)
+    store.add_periods("T539", [(PERIODS[-1] + 1, "2026-12-01", pack_outcome("T539", range(1, 6)))])
+    store.close()
+    pid_dir = _setup_stuck_env(
+        home, monkeypatch, mode="all", stall_seconds=0.5, workers=2, pieces_per_worker=2
+    )
+    monkeypatch.setattr(core, "MAX_STALLS", 5)
+    monkeypatch.setattr(core, "RETRY_BUDGET_FACTOR", 2)
+    finished = run()[-1]
+    assert any("單獨重試已達" in p and "這次先跳過" in p for p in finished.problems)
+    assert places.work_states() == {}
+    _assert_pids_gone(pid_dir)
+
+
+def test_slow_normal_pieces_at_eighty_percent_are_not_misclassified(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 先用 1 份暖機讓子程序就緒，再連續 5 份每份花上限 80% 時間，不應被誤判成卡住。
+    monkeypatch.setattr(core, "PERIODS_PER_PIECE", 10)
+    monkeypatch.setattr(core, "WORKERS", 1)
+    monkeypatch.setattr(core, "PIECES_PER_WORKER", 10)
+    monkeypatch.setattr(core, "STALL_SECONDS", 0.5)
+    monkeypatch.setenv("MSA_TEST_STUCK_MODE", "slow")
+    monkeypatch.setenv("MSA_TEST_SLOW_WARMUP", "1")
+    monkeypatch.setenv("MSA_TEST_SLOW_SECONDS", "0.4")
+    monkeypatch.setattr(core, "_compute_in_worker", _stuck_worker_hook)
+    store = Store(places.DATABASE)
+    pieces, _ = plan(store, "T539")
+    store.close()
+    sample = pieces[:6]
+    assert len(sample) == 6
+    with places.working("backfill"):
+        results = list(core._computed(sample, threading.Event()))
+    assert len(results) == 6
+    assert all(not r.problems for r in results)
+
+
+def test_web_backfill_skips_stuck_strategy_and_keeps_serving(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid_dir = _setup_stuck_env(
+        home, monkeypatch, mode="loop", target="t539_biglotto_dms_1bet", stall_seconds=0.55
+    )
+    runner = Runner()
+    app = create_app(home, places.DATABASE, runner=runner)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        headers = {"X-MSA": "1"}
+        assert client.post("/api/backfill", headers=headers).status_code == 202
+        deadline = time.monotonic() + 10
+        while runner.running and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert client.get("/api/health").status_code == 200
+        status = client.get("/api/status").json()["backfill"]
+    assert status["running"] is False
+    assert status["error"] is None
+    assert any("還沒有完成，這次先跳過" in p for p in status["problems"])
+    assert places.work_states() == {}
+    _assert_pids_gone(pid_dir)
+
+
+def test_failure_reasons_are_grouped_capped_and_do_not_change_exit_code(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = "t539_biglotto_dms_1bet"
+    monkeypatch.setenv("MSA_TEST_STUCK_MODE", "fail")
+    monkeypatch.setenv("MSA_TEST_STUCK_TARGET", target)
+    monkeypatch.setattr(core, "_compute_in_worker", _stuck_worker_hook)
+    monkeypatch.setattr(core, "PERIODS_PER_PIECE", 100)
+
+    assert main(["run", "--backfill"]) == 0
+    captured = capsys.readouterr()
+    assert f"T539 T-0003：失敗 {len(ALLOWED)} 期（第 {ALLOWED[0]} 期起）：ValueError：測試失敗" in (
+        captured.out
+    )
+
+    counts = {("B649", f"B-{i:04d}", "ValueError：err"): (2, 115000001) for i in range(25)}
+    lines = core._format_failures(counts)
+    assert len(lines) == 21
+    assert lines[-1] == "另有 5 項"
